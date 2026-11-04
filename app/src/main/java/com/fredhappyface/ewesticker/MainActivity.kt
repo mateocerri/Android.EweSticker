@@ -12,6 +12,9 @@ import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.SeekBar
 import android.widget.SeekBar.OnSeekBarChangeListener
+import android.widget.Spinner
+import android.widget.ArrayAdapter
+import android.widget.AdapterView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -49,6 +52,11 @@ class MainActivity : AppCompatActivity() {
 		// Inflate view
 		super.onCreate(savedInstanceState)
 		setContentView(R.layout.activity_main)
+		try {
+			com.facebook.soloader.SoLoader.init(this, 0)
+		} catch (e: Exception) {
+			XLog.w("SoLoader init failed: " + e)
+		}
 
 		startLogger(filesDir)
 
@@ -85,6 +93,37 @@ class MainActivity : AppCompatActivity() {
 		toggle(findViewById(R.id.scroll), "scroll", false) {}
 		toggle(findViewById(R.id.insensitive_sort), "insensitiveSort", false) {}
 		toggle(findViewById(R.id.pngFallback), "isPngFallback", true) {}
+		toggle(findViewById(R.id.directSend), "directSend", true) {}
+		toggle(findViewById(R.id.preferFps), "preferFps", true) {}
+		toggle(findViewById(R.id.keyOutBackground), "keyOutBackground", false) {}
+		toggle(findViewById(R.id.keepAlpha), "keepAlpha", true) {}
+		val fitNames = resources.getStringArray(R.array.object_fit_names)
+		val fitSp = findViewById<Spinner>(R.id.objectFitSp)
+		fitSp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, fitNames).also {
+			it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+		}
+		fitSp.setSelection(this.backupSharedPreferences.getInt("objectFit", 0))
+		fitSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+			override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
+				backupSharedPreferences.edit().putInt("objectFit", position).apply()
+				showChangedPrefText()
+			}
+			override fun onNothingSelected(parent: AdapterView<*>) {}
+		}
+		val capNames = resources.getStringArray(R.array.size_cap_names)
+		val capSp = findViewById<Spinner>(R.id.sizeCapSp)
+		capSp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, capNames).also {
+			it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+		}
+		capSp.setSelection(this.backupSharedPreferences.getInt("sizeCap", 0))
+		capSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+			override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
+				backupSharedPreferences.edit().putInt("sizeCap", position).apply()
+				showChangedPrefText()
+			}
+			override fun onNothingSelected(parent: AdapterView<*>) {}
+		}
+		seekBar(findViewById(R.id.animSizeSb), findViewById(R.id.animSizeLbl), "animSize", 512, 128)
 
 		val versionText: TextView = findViewById(R.id.versionText)
 		var version = getString(R.string.version_text)

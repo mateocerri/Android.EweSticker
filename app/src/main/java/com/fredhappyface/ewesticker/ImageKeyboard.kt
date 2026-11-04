@@ -117,6 +117,11 @@ class ImageKeyboard : InputMethodService(), StickerClickListener {
 				}
 				.build()
 		Coil.setImageLoader(imageLoader)
+		try {
+			com.facebook.soloader.SoLoader.init(baseContext, 0)
+		} catch (e: Exception) {
+			XLog.w("SoLoader init failed: " + e)
+		}
 		//  Shared Preferences
 		this.sharedPreferences = PreferenceManager.getDefaultSharedPreferences(baseContext)
 		this.backupSharedPreferences =
@@ -150,7 +155,7 @@ class ImageKeyboard : InputMethodService(), StickerClickListener {
 		this.loadedPacks = HashMap()
 		val packs =
 			this.internalDir.listFiles { obj: File ->
-				obj.isDirectory && !obj.absolutePath.contains("__compatSticker__")
+				obj.isDirectory && !obj.name.startsWith("__compatSticker__") && !obj.name.startsWith("__converted__")
 			}
 				?: arrayOf()
 		for (file in packs) {

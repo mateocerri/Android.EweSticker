@@ -23,7 +23,7 @@
 		<service
 			android:name="com.fredhappyface.ewesticker.ImageKeyboard"
 			android:exported="false"
-			android:label="EweSticker"
+			android:label="StickerBoard"
 			android:permission="android.permission.BIND_INPUT_METHOD">
 			<meta-data
 				android:name="android.view.im"
@@ -34,7 +34,7 @@
 		</service>
 		<provider
 			android:name="androidx.core.content.FileProvider"
-			android:authorities="com.fredhappyface.ewesticker.inputcontent"
+			android:authorities="com.stickerboard.app.inputcontent"
 			android:exported="false"
 			android:grantUriPermissions="true">
 			<meta-data

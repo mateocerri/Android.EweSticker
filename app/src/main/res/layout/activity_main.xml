@@ -272,6 +272,111 @@
 						style="@style/widthMatchHeightWrap"
 						android:orientation="horizontal">
 
+						<CheckBox
+							android:id="@+id/directSend"
+							style="@style/checkbox" />
+
+						<TextView
+							style="@style/body_text"
+							android:paddingBottom="@dimen/content_margin"
+							android:text="@string/options_direct_send" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
+						<TextView
+							style="@style/body_text"
+							android:text="@string/options_object_fit" />
+
+						<Spinner
+							android:id="@+id/objectFitSp"
+							android:layout_width="wrap_content"
+							android:layout_height="wrap_content" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
+						<TextView
+							style="@style/body_text"
+							android:text="@string/options_size_cap" />
+
+						<Spinner
+							android:id="@+id/sizeCapSp"
+							android:layout_width="wrap_content"
+							android:layout_height="wrap_content" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
+						<CheckBox
+							android:id="@+id/preferFps"
+							style="@style/checkbox" />
+
+						<TextView
+							style="@style/body_text"
+							android:paddingBottom="@dimen/content_margin"
+							android:text="@string/options_prefer_fps" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
+						<CheckBox
+							android:id="@+id/keyOutBackground"
+							style="@style/checkbox" />
+
+						<TextView
+							style="@style/body_text"
+							android:paddingBottom="@dimen/content_margin"
+							android:text="@string/options_key_out" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
+						<CheckBox
+							android:id="@+id/keepAlpha"
+							style="@style/checkbox" />
+
+						<TextView
+							style="@style/body_text"
+							android:paddingBottom="@dimen/content_margin"
+							android:text="@string/options_keep_alpha" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
+						<TextView
+							style="@style/body_text"
+							android:text="@string/options_anim_size_lbl" />
+
+						<TextView
+							android:id="@+id/animSizeLbl"
+							style="@style/body_text"
+							android:textIsSelectable="false" />
+
+						<SeekBar
+							android:id="@+id/animSizeSb"
+							style="@style/seek_bar"
+							android:max="4"
+							android:min="2"
+							android:progress="4" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
 						<TextView
 							style="@style/body_text"
 							android:text="@string/options_icons_per_x_lbl" />

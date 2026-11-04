@@ -1,6 +1,6 @@
 <resources>
 	<!-- App info -->
-	<string name="app_name" translatable="false">EweSticker</string>
+	<string name="app_name" translatable="false">StickerBoard</string>
 	<string name="pack_icon">Pack icon</string>
 	<string name="sticker_icon">Sticker icon</string>
 	<string name="close_sticker_preview">[tap to close sticker preview]</string>
@@ -27,6 +27,25 @@
 	<string name="options_scroll">Enable swipe between packs (perpendicular to scroll direction)</string>
 	<string name="options_insensitive_sort">Enable case-insensitive pack sorting</string>
 	<string name="options_png_fallback">Enable PNG sticker fallback if sticker format isn\'t supported</string>
+	<string name="options_direct_send">Convert everything to stickers and send directly (off: send originals so WhatsApp shows its sticker dialog)</string>
+	<string name="options_object_fit">"Object fit: "</string>
+	<string name="options_size_cap">"Animated size cap: "</string>
+	<string-array name="size_cap_names">
+		<item>500 KB (WhatsApp spec)</item>
+		<item>1 MB (test)</item>
+		<item>Unlimited (test)</item>
+	</string-array>
+	<string name="options_keep_alpha">Keep transparency in animated stickers (off: flatten onto white)</string>
+	<string name="options_anim_size_lbl">"Animation render size (px): "</string>
+	<string-array name="object_fit_names">
+		<item>Contain</item>
+		<item>Cover</item>
+		<item>Fill</item>
+		<item>None</item>
+		<item>Scale-down</item>
+	</string-array>
+	<string name="options_prefer_fps">Long animations: keep smooth motion, trimming duration (off: keep full duration, lowering fps)</string>
+	<string name="options_key_out">Turn uniform backgrounds transparent (off: keep the original background)</string>
 	<string name="options_icons_per_x_lbl">"Number of Rows: "</string>
 	<string name="options_icon_size_status_lbl">"Icon size: "</string>
 	<!-- Info -->
