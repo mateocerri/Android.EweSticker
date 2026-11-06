@@ -131,6 +131,45 @@ object WebpProbe {
 		}
 	}
 
+	/**
+	 * Frame count + total duration of an animated WebP (whole-file walk).
+	 * Returns (0, 0) when the file is not a readable animated WebP.
+	 * Used by the pre-send sheet to show what the converted bytes hold.
+	 */
+	fun frames(file: File): Pair<Int, Long> {
+		try {
+			if (file.length() <= 0 || file.length() > 8 * 1024 * 1024) {
+				return Pair(0, 0)
+			}
+			val data = file.readBytes()
+			if (data.size < 20 ||
+				String(data, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+				String(data, 8, 4, Charsets.US_ASCII) != "WEBP"
+			) {
+				return Pair(0, 0)
+			}
+			var count = 0
+			var total = 0L
+			var offset = 12
+			var guard = 0
+			while (offset + 24 <= data.size && guard++ < 4096) {
+				val tag = String(data, offset, 4, Charsets.US_ASCII)
+				val size = le32(data, offset + 4)
+				if (size < 0 || offset + 8 + size > data.size) {
+					break
+				}
+				if (tag == "ANMF") {
+					count++
+					total += u24(data, offset + 20)
+				}
+				offset += 8 + size + (size and 1)
+			}
+			return Pair(count, total)
+		} catch (ignore: Exception) {
+			return Pair(0, 0)
+		}
+	}
+
 	private fun le32(data: ByteArray, offset: Int): Int {
 		return (data[offset].toInt() and 0xFF) or
 			((data[offset + 1].toInt() and 0xFF) shl 8) or

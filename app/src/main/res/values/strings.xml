@@ -27,7 +27,7 @@
 	<string name="options_scroll">Enable swipe between packs (perpendicular to scroll direction)</string>
 	<string name="options_insensitive_sort">Enable case-insensitive pack sorting</string>
 	<string name="options_png_fallback">Enable PNG sticker fallback if sticker format isn\'t supported</string>
-	<string name="options_direct_send">Convert everything to stickers and send directly (off: send originals so WhatsApp shows its sticker dialog)</string>
+	<string name="options_direct_send">Send everything as stickers (off: originals, WhatsApp dialog for GIFs)</string>
 	<string name="options_object_fit">"Object fit: "</string>
 	<string name="options_size_cap">"Animated size cap: "</string>
 	<string-array name="size_cap_names">
@@ -35,7 +35,7 @@
 		<item>1 MB (test)</item>
 		<item>Unlimited (test)</item>
 	</string-array>
-	<string name="options_keep_alpha">Keep transparency in animated stickers (off: flatten onto white)</string>
+	<string name="options_keep_alpha">Keep transparency (off: flatten onto white)</string>
 	<string name="options_anim_size_lbl">"Animation render size (px): "</string>
 	<string-array name="object_fit_names">
 		<item>Contain</item>
@@ -44,8 +44,45 @@
 		<item>None</item>
 		<item>Scale-down</item>
 	</string-array>
+	<string name="options_auto_center">"Auto-center after crop: "</string>
+	<string-array name="auto_center_names">
+		<item>Off</item>
+		<item>Content box</item>
+		<item>Centroid</item>
+		<item>Fixed box</item>
+		<item>Fixed centroid</item>
+	</string-array>
+	<string name="options_play_speed">"Playback speed: "</string>
+	<string-array name="play_speed_names">
+		<item>0.5x</item>
+		<item>1x</item>
+		<item>1.5x</item>
+		<item>2x</item>
+	</string-array>
+	<string name="options_preset">"Destination app: "</string>
+	<string-array name="sheet_preset_names">
+		<item>WhatsApp</item>
+		<item>Telegram</item>
+	</string-array>
+	<array name="trim_default_values">
+		<item>0.0</item>
+		<item>1000.0</item>
+	</array>
+	<string name="sheet_l_preset">Destination</string>
+	<string name="sheet_l_fit">Fit</string>
+	<string name="sheet_l_center">Centering</string>
+	<string name="sheet_l_speed">Speed</string>
+	<string name="sheet_l_trim">Trim (ms)</string>
+	<string name="sheet_send">Send</string>
+	<string name="sheet_cancel">Cancel</string>
+	<string name="sheet_remember">Remember these values</string>
+	<string name="sheet_direct">Direct send</string>
+	<string name="sheet_converting">Converting…</string>
+	<string name="sheet_trim_start">"Start: "</string>
+	<string name="sheet_trim_end">"End: "</string>
 	<string name="options_prefer_fps">Long animations: keep smooth motion, trimming duration (off: keep full duration, lowering fps)</string>
-	<string name="options_key_out">Turn uniform backgrounds transparent (off: keep the original background)</string>
+	<string name="options_key_out">Remove uniform background (off: keep original)</string>
+	<string name="options_key_out_ai">AI background removal, downloads the model once (~180 MB)</string>
 	<string name="options_icons_per_x_lbl">"Number of Rows: "</string>
 	<string name="options_icon_size_status_lbl">"Icon size: "</string>
 	<!-- Info -->

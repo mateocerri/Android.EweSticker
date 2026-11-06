@@ -122,6 +122,7 @@ class ImageKeyboard : InputMethodService(), StickerClickListener {
 		} catch (e: Exception) {
 			XLog.w("SoLoader init failed: " + e)
 		}
+		com.fredhappyface.ewesticker.utilities.AiMattor.init(baseContext)
 		//  Shared Preferences
 		this.sharedPreferences = PreferenceManager.getDefaultSharedPreferences(baseContext)
 		this.backupSharedPreferences =
@@ -523,29 +524,21 @@ class ImageKeyboard : InputMethodService(), StickerClickListener {
 	 *  @param sticker: File
 	 */
 	override fun onStickerLongClicked(sticker: File) {
-		val fullStickerLayout =
-			layoutInflater.inflate(R.layout.sticker_preview, this.keyboardRoot, false) as
-				RelativeLayout
-		// Set dimens + load image
-		fullStickerLayout.layoutParams.height =
-			this.keyboardHeight +
-				(
-					resources.getDimension(R.dimen.pack_dimens) +
-						resources.getDimension(R.dimen.sticker_padding) * 4
-					).toInt()
-		val fSticker = fullStickerLayout.findViewById<ImageButton>(R.id.stickerButton)
-		fSticker.layoutParams.height = this.fullIconSize
-		fSticker.layoutParams.width = this.fullIconSize
-		fSticker.load(sticker)
-		val fText = fullStickerLayout.findViewById<TextView>(R.id.stickerInfo)
-		val stickerName = trimString(sticker.name)
-		val packName = trimString(sticker.parent?.split('/')?.last())
-		fText.text = getString(R.string.sticker_pack_info, stickerName, packName)
+		StickerSheet(this, sticker).show()
+	}
 
-		// Tap to exit popup
-		fullStickerLayout.setOnClickListener { this.keyboardRoot.removeView(it) }
-		fSticker.setOnClickListener { this.keyboardRoot.removeView(fullStickerLayout) }
-		this.keyboardRoot.addView(fullStickerLayout)
+	/**
+	 * Accessors for the pre-send sheet (long-press): the overlay root,
+	 * the sender (preview + send with overrides), and a send entry
+	 * that keeps the recent-cache behavior of a plain tap.
+	 */
+	fun sheetRoot(): ViewGroup = this.keyboardRoot
+
+	fun sheetSender(): StickerSender = this.stickerSender
+
+	fun sendStickerWithOpts(sticker: File, opts: StickerSender.StickerOpts) {
+		this.recentCache.add(sticker.path)
+		this.stickerSender.sendSticker(sticker, opts)
 	}
 
 	internal fun switchToPreviousPack() {

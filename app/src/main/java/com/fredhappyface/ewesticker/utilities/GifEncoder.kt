@@ -14,15 +14,25 @@ import java.io.FileOutputStream
  * chat). No transparency: frames arrive flattened opaque.
  */
 object GifEncoder {
-	private const val VERSION = 76
+	private const val VERSION = 78
 
-	fun encode(source: File, internalDir: File, fitMode: Int, keyOut: Boolean): File? {
-		val frames = AnimatedStickerEncoder.webpSnapshotsForGif(source, fitMode, keyOut) ?: return null
+	fun encode(
+		source: File,
+		internalDir: File,
+		fitMode: Int,
+		keyOut: Boolean,
+		keyOutAi: Boolean = false,
+		autoCenter: Int = 0,
+		speed: Float = 1f,
+		keepAlpha: Boolean = false,
+	): File? {
+		val frames = AnimatedStickerEncoder.webpSnapshotsForGif(source, fitMode, keyOut, autoCenter, keyOutAi, keepAlpha) ?: return null
 		return encodeFrames(
 			frames,
 			internalDir,
-			"__converted__/g${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}v$VERSION.gif",
+			"__converted__/g${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}v$VERSION.gif",
 			source.name,
+			speed,
 		)
 	}
 
@@ -36,13 +46,18 @@ object GifEncoder {
 		keyOut: Boolean,
 		trimStartMs: Long = 0,
 		trimEndMs: Long = 0,
+		keyOutAi: Boolean = false,
+		autoCenter: Int = 0,
+		speed: Float = 1f,
+		keepAlpha: Boolean = false,
 	): File? {
-		val frames = AnimatedStickerEncoder.videoSnapshotsForGif(source, fitMode, keyOut, trimStartMs, trimEndMs) ?: return null
+		val frames = AnimatedStickerEncoder.videoSnapshotsForGif(source, fitMode, keyOut, trimStartMs, trimEndMs, autoCenter, keyOutAi, keepAlpha) ?: return null
 		return encodeFrames(
 			frames,
 			internalDir,
-			"__converted__/v${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}t${trimStartMs}-${trimEndMs}v$VERSION.gif",
+			"__converted__/v${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}t${trimStartMs}-${trimEndMs}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}v$VERSION.gif",
 			source.name,
+			speed,
 		)
 	}
 
@@ -50,28 +65,43 @@ object GifEncoder {
 	 * Encode already-normalized 512 snapshots (any source: animated WebP,
 	 * video frames, …) as looping GIF89a. Takes ownership of the bitmaps.
 	 */
-	fun encodeFrames(frames: List<Pair<Bitmap, Int>>, internalDir: File, name: String, tag: String): File? {
+	fun encodeFrames(
+		frames: List<Pair<Bitmap, Int>>,
+		internalDir: File,
+		name: String,
+		tag: String,
+		speed: Float = 1f,
+	): File? {
 		try {
+			if (frames.isEmpty()) {
+				XLog.w("GIF encode skipped for $tag: no frames")
+				return null
+			}
 			val outFile = File(internalDir, name)
 			if (outFile.exists() && outFile.length() > 0) {
 				return outFile
 			}
 			outFile.parentFile?.mkdirs()
 			val size = AnimatedStickerEncoder.STICKER_SIZE
-			val palette = medianCut(samplePixels(frames.map { it.first }), 256)
+			// Palette covers opaque pixels only (255 entries); index 255 is
+			// reserved for transparency so padding never bakes to black.
+			val palette = medianCut(samplePixels(frames.map { it.first }), 255)
 			val lut = buildLut(palette)
 			val out = ByteArrayOutputStream()
 			out.write("GIF89a".toByteArray())
 			writeU16(out, size)
 			writeU16(out, size)
 			out.write(0xF7) // GCT flag, 8-bit resolution, 256 colors
-			out.write(0) // background
+			out.write(255) // background = transparent index
 			out.write(0) // aspect
 			for (c in palette) {
 				out.write((c shr 16) and 0xFF)
 				out.write((c shr 8) and 0xFF)
 				out.write(c and 0xFF)
 			}
+			out.write(0) // dummy entry for reserved transparent index 255
+			out.write(0)
+			out.write(0)
 			// NETSCAPE infinite loop.
 			out.write(0x21)
 			out.write(0xFF)
@@ -84,12 +114,12 @@ object GifEncoder {
 			out.write(0x00)
 			for ((bitmap, delayMs) in frames) {
 				val indices = mapFrame(bitmap, lut, size)
-				out.write(0x21) // graphic control: no disposal, no transparency
+				out.write(0x21) // graphic control: transparent flag, no disposal
 				out.write(0xF9)
 				out.write(0x04)
-				out.write(0x00)
-				writeU16(out, maxOf(2, delayMs / 10))
-				out.write(0x00)
+				out.write(0x01)
+				writeU16(out, maxOf(2, (delayMs / speed).toInt() / 10))
+				out.write(255) // transparent color index
 				out.write(0x00)
 				out.write(0x2C) // full-canvas image descriptor
 				writeU16(out, 0)
@@ -139,7 +169,9 @@ object GifEncoder {
 			b.getPixels(buf, 0, size, 0, 0, size, size)
 			var p = 0
 			while (p < buf.size) {
-				samples.add(buf[p])
+				if ((buf[p] ushr 24) >= 128) {
+					samples.add(buf[p])
+				}
 				p += step
 			}
 		}
@@ -251,6 +283,10 @@ object GifEncoder {
 		val out = ByteArray(px.size)
 		for (i in px.indices) {
 			val c = px[i]
+			if ((c ushr 24) < 128) {
+				out[i] = 255.toByte() // transparent index
+				continue
+			}
 			val key = ((((c shr 16) and 0xFF) shr 3) shl 10) or
 				((((c shr 8) and 0xFF) shr 3) shl 5) or
 				((c and 0xFF) shr 3)
@@ -290,7 +326,12 @@ object GifEncoder {
 				if (free < 4096) {
 					dict[key] = free
 					free++
-					if (free == (1 shl codeSize) && codeSize < 12) codeSize++
+					// Grow AFTER the table actually overflows the current
+					// width (free > 2^codeSize), not when it merely reaches
+					// it: the decoder switches width one code later, and
+					// emitting wider one code early corrupts the stream
+					// (verified: == variant fails reference decoders).
+					if (free > (1 shl codeSize) && codeSize < 12) codeSize++
 				} else {
 					emit(clear)
 					dict.clear()

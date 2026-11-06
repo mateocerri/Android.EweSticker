@@ -60,6 +60,7 @@ dependencies {
 	implementation("com.facebook.fresco:animated-webp:3.9.0")
 	implementation("com.facebook.fresco:animated-base:3.9.0")
 	implementation("com.facebook.soloader:soloader:0.10.5")
+	implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
 	implementation("androidx.media3:media3-transformer:1.11.1")
 	implementation("androidx.gridlayout:gridlayout:1.0.0")
 	implementation("io.noties.markwon:core:4.6.2")

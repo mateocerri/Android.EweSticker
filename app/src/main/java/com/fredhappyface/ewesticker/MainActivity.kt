@@ -57,6 +57,7 @@ class MainActivity : AppCompatActivity() {
 		} catch (e: Exception) {
 			XLog.w("SoLoader init failed: " + e)
 		}
+		com.fredhappyface.ewesticker.utilities.AiMattor.init(this)
 
 		startLogger(filesDir)
 
@@ -96,6 +97,19 @@ class MainActivity : AppCompatActivity() {
 		toggle(findViewById(R.id.directSend), "directSend", true) {}
 		toggle(findViewById(R.id.preferFps), "preferFps", true) {}
 		toggle(findViewById(R.id.keyOutBackground), "keyOutBackground", false) {}
+		toggle(findViewById(R.id.keyOutAi), "keyOutAi", false) { enabled ->
+			// Fetch the model lazily on first enable (see AiMattor).
+			if (enabled && !com.fredhappyface.ewesticker.utilities.AiMattor.isReady()) {
+				lifecycleScope.launch(Dispatchers.IO) {
+					val ok = com.fredhappyface.ewesticker.utilities.AiMattor.ensureModel { pct: Int ->
+						XLog.i("AI model download: $pct%")
+					}
+					withContext(Dispatchers.Main) {
+						toaster.toast(if (ok) "AI model ready" else "AI model download failed")
+					}
+				}
+			}
+		}
 		toggle(findViewById(R.id.keepAlpha), "keepAlpha", true) {}
 		val fitNames = resources.getStringArray(R.array.object_fit_names)
 		val fitSp = findViewById<Spinner>(R.id.objectFitSp)
@@ -123,7 +137,47 @@ class MainActivity : AppCompatActivity() {
 			}
 			override fun onNothingSelected(parent: AdapterView<*>) {}
 		}
+		val presetNames = resources.getStringArray(R.array.sheet_preset_names)
+		val presetSp = findViewById<Spinner>(R.id.presetSp)
+		presetSp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, presetNames).also {
+			it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+		}
+		presetSp.setSelection(this.backupSharedPreferences.getInt("preset", 0))
+		presetSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+			override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
+				backupSharedPreferences.edit().putInt("preset", position).apply()
+				showChangedPrefText()
+			}
+			override fun onNothingSelected(parent: AdapterView<*>) {}
+		}
 		seekBar(findViewById(R.id.animSizeSb), findViewById(R.id.animSizeLbl), "animSize", 512, 128)
+		val centerNames = resources.getStringArray(R.array.auto_center_names)
+		val centerSp = findViewById<Spinner>(R.id.autoCenterSp)
+		centerSp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, centerNames).also {
+			it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+		}
+		centerSp.setSelection(this.backupSharedPreferences.getInt("autoCenter", 0))
+		centerSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+			override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
+				backupSharedPreferences.edit().putInt("autoCenter", position).apply()
+				showChangedPrefText()
+			}
+			override fun onNothingSelected(parent: AdapterView<*>) {}
+		}
+		val speedNames = resources.getStringArray(R.array.play_speed_names)
+		val speedSp = findViewById<Spinner>(R.id.playSpeedSp)
+		speedSp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, speedNames).also {
+			it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+		}
+		val speedValues = floatArrayOf(0.5f, 1f, 1.5f, 2f)
+		speedSp.setSelection(speedValues.indexOfFirst { it == this.backupSharedPreferences.getFloat("playSpeed", 1f) }.takeIf { it >= 0 } ?: 1)
+		speedSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+			override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
+				backupSharedPreferences.edit().putFloat("playSpeed", speedValues[position]).apply()
+				showChangedPrefText()
+			}
+			override fun onNothingSelected(parent: AdapterView<*>) {}
+		}
 
 		val versionText: TextView = findViewById(R.id.versionText)
 		var version = getString(R.string.version_text)

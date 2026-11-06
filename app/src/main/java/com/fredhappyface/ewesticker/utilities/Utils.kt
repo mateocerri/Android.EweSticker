@@ -131,6 +131,38 @@ object Utils {
 	}
 
 	/**
+	 * Sampled centroid of opaque content: mean position of pixels with
+	 * alpha >= 128. Unlike the bbox center, it follows visual mass, so
+	 * off-center subjects (face at the top, caption below) center on the
+	 * subject instead of the box middle.
+	 */
+	fun contentCentroid(bitmap: Bitmap): Pair<Float, Float>? {
+		val w = bitmap.width
+		val h = bitmap.height
+		var sx = 0L
+		var sy = 0L
+		var n = 0L
+		val step = 4
+		var y = 0
+		while (y < h) {
+			var x = 0
+			while (x < w) {
+				if ((bitmap.getPixel(x, y) ushr 24) >= 128) {
+					sx += x
+					sy += y
+					n++
+				}
+				x += step
+			}
+			y += step
+		}
+		if (n == 0L) {
+			return null
+		}
+		return (sx.toFloat() / n) to (sy.toFloat() / n)
+	}
+
+	/**
 	 * Sampled alpha scan: true if any sampled pixel is translucent.
 	 * Catches real transparency (bars, cutouts) without a full read.
 	 */

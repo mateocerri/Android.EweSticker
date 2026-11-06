@@ -71,7 +71,7 @@ object StickerConverter {
 		// old binary cropCover setting (cover = 1).
 		val fitMode = prefs.getInt("objectFit", if (prefs.getBoolean("cropCover", false)) 1 else 0)
 		val keepAlpha = prefs.getBoolean("keepAlpha", true)
-		val outFile = File(internalDir, "__converted__/s${source.hashCode()}f${fitMode}k${if (keyOut) 1 else 0}a${if (keepAlpha) 1 else 0}.webp")
+		val outFile = File(internalDir, "__converted__/s${source.hashCode()}f${fitMode}k${if (keyOut) 1 else 0}a${if (keepAlpha) 1 else 0}i${if (prefs.getBoolean("keyOutAi", false)) 1 else 0}.webp")
 		if (outFile.exists() && isCompliantStaticWebp(outFile)) {
 			return outFile
 		}
@@ -97,7 +97,16 @@ object StickerConverter {
 			}
 			bitmap = fitOrCover(bitmap, fitMode)
 			if (keyOut) {
-				bitmap = AnimatedStickerEncoder.keyOutUniformBackground(bitmap)
+				val aiMask = if (prefs.getBoolean("keyOutAi", false) && AiMattor.isReady()) {
+					AiMattor.mask(bitmap)
+				} else {
+					null
+				}
+				bitmap = if (aiMask != null) {
+					AiMattor.applyMask(bitmap, aiMask)
+				} else {
+					AnimatedStickerEncoder.keyOutUniformBackground(bitmap)
+				}
 			}
 			// Transparent statics keep their alpha via lossless VP8L when it
 			// fits 100 KiB; otherwise the lossy loop below still applies.

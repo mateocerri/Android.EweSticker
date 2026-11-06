@@ -115,7 +115,91 @@ class StickerSender(
 	 * InputConnectionCompat supports the stickers mime type. Otherwise attempts falling back to png, and then finally if that fails,
 	 * opening a share sheet
 	 */
-	fun sendSticker(file: File) {
+	/**
+	 * Per-send overrides for the pre-send sheet (long-press on a sticker).
+	 * Every field null means "use the stored setting / last value". The
+	 * sheet persists the effective values back to backup_prefs so the next
+	 * tap remembers them.
+	 * preset: 0 WhatsApp (.wasticker direct, GIF dialog),
+	 * 1 Telegram (plain webp, 512 KB cap).
+	 * autoCenter: 0 off, 1 bbox, 2 centroid, 3 fixed box, 4 fixed centroid.
+	 */
+	data class StickerOpts(
+		val fitMode: Int? = null,
+		val keyOut: Boolean? = null,
+		val keyOutAi: Boolean? = null,
+		val keepAlpha: Boolean? = null,
+		val direct: Boolean? = null,
+		val trimStartMs: Long? = null,
+		val trimEndMs: Long? = null,
+		val autoCenter: Int? = null,
+		val speed: Float? = null,
+		val preset: Int? = null,
+		val preferFps: Boolean? = null,
+		val sizeCapBytes: Int? = null,
+		val animSize: Int? = null,
+	)
+
+
+	/**
+	 * Fully-resolved send parameters: every StickerOpts override applied
+	 * over the stored backup_prefs. Both the send path and the pre-send
+	 * sheet preview resolve through here so they can never disagree.
+	 */
+	data class Eff(
+		val direct: Boolean,
+		val fitMode: Int,
+		val keepAlpha: Boolean,
+		val animSize: Int,
+		val sizeCapBytes: Int,
+		val preferFps: Boolean,
+		val keyOut: Boolean,
+		val keyOutAi: Boolean,
+		val trimStartMs: Long,
+		val trimEndMs: Long,
+		val preset: Int,
+		val autoCenter: Int,
+		val speed: Float,
+	)
+
+	private fun effective(opts: StickerOpts?): Eff {
+		val prefs = context.getSharedPreferences("backup_prefs", Context.MODE_PRIVATE)
+		return Eff(
+			direct = opts?.direct
+				?: prefs.getBoolean("directSend", true),
+			fitMode = opts?.fitMode
+				?: prefs.getInt("objectFit", if (prefs.getBoolean("cropCover", false)) 1 else 0),
+			keepAlpha = opts?.keepAlpha ?: prefs.getBoolean("keepAlpha", true),
+			animSize = (opts?.animSize ?: prefs.getInt("animSize", 512)).coerceIn(256, 512),
+			sizeCapBytes = (opts?.sizeCapBytes ?: when (prefs.getInt("sizeCap", 0)) {
+				1 -> 1_000_000
+				2 -> Int.MAX_VALUE
+				else -> 500_000
+			}).let { if ((opts?.preset ?: prefs.getInt("preset", 0)) == 1) it.coerceAtMost(512_000) else it },
+			preferFps = opts?.preferFps ?: prefs.getBoolean("preferFps", true),
+			keyOut = opts?.keyOut ?: prefs.getBoolean("keyOutBackground", false),
+			keyOutAi = opts?.keyOutAi ?: prefs.getBoolean("keyOutAi", false),
+			trimStartMs = opts?.trimStartMs ?: prefs.getInt("trimStartMs", 0).toLong(),
+			trimEndMs = opts?.trimEndMs ?: prefs.getInt("trimEndMs", 0).toLong(),
+			preset = opts?.preset ?: prefs.getInt("preset", 0),
+			autoCenter = opts?.autoCenter ?: prefs.getInt("autoCenter", 0),
+			speed = opts?.speed ?: prefs.getFloat("playSpeed", 1f),
+		)
+	}
+
+	/**
+	 * Preview result for the pre-send sheet: the exact file that would
+	 * be committed, plus what the sheet shows next to it.
+	 */
+	data class Preview(
+		val file: File,
+		val mime: String,
+		val bytes: Long,
+		val frames: Int,
+		val durationMs: Long,
+	)
+
+	fun sendSticker(file: File, opts: StickerOpts? = null) {
 		// Duplicate taps while a send is in flight (e.g. slow video
 		// conversions) are dropped: conversions are cached, so the next tap
 		// after completion is instant, and this avoids melting the phone
@@ -126,13 +210,121 @@ class StickerSender(
 			return
 		}
 		try {
-			sendStickerLocked(file)
+			sendStickerLocked(file, opts)
 		} finally {
 			lock.unlock()
 		}
 	}
 
-	private fun sendStickerLocked(file: File) {
+	/**
+	 * Preview twin of sendStickerLocked: runs the exact same branch
+	 * decisions (via effective()) but returns the file that WOULD be
+	 * committed instead of committing it. The pre-send sheet shows
+	 * these real bytes so there are no surprises in chat.
+	 * Must be called off the main thread (decodes + encodes).
+	 */
+	suspend fun previewSticker(file: File, opts: StickerOpts? = null): Preview? {
+		val eff = effective(opts)
+		val stickerType = Utils.getMimeType(file) ?: "__unknown__"
+		val animatedWebp = stickerType == "image/webp" && WebpProbe.isAnimated(file)
+		val label = stickerLabel(eff.preset)
+		val forceConvert = eff.direct && label != null &&
+			(stickerType.startsWith("image/") || stickerType.startsWith("video/"))
+		if (!forceConvert && stickerType != "image/svg+xml" &&
+			(stickerType == "image/gif" || stickerType == "image/webp" ||
+				stickerType.startsWith("video/")) &&
+			(stickerType in supportedMimes ||
+				"image/*" in supportedMimes && stickerType.startsWith("image/") ||
+				"video/*" in supportedMimes && stickerType.startsWith("video/"))
+		) {
+			return Preview(file, stickerType, file.length(), -1, -1)
+		}
+		if (stickerType == "image/gif" && !eff.direct &&
+			(stickerType in supportedMimes || "image/*" in supportedMimes)
+		) {
+			return Preview(file, stickerType, file.length(), -1, -1)
+		}
+		if (!forceConvert && stickerType.startsWith("video/") &&
+			"video/x.looping_mp4" in supportedMimes
+		) {
+			val gif = GifEncoder.encodeVideo(
+				file, internalDir, eff.fitMode, eff.keyOut,
+				eff.trimStartMs, eff.trimEndMs, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha,
+			)
+			if (gif != null) {
+				return Preview(gif, "image/gif", gif.length(), -1, -1)
+			}
+			return Preview(file, "video/x.looping_mp4", file.length(), -1, -1)
+		}
+		if (animatedWebp && !eff.direct) {
+			val gif = GifEncoder.encode(
+				file, internalDir, eff.fitMode, eff.keyOut, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha,
+			)
+			if (gif != null) {
+				return Preview(gif, "image/gif", gif.length(), -1, -1)
+			}
+		}
+		if (stickerType == "image/gif" ||
+			stickerType.startsWith("video/") || animatedWebp
+		) {
+			val sticker = AnimatedStickerEncoder.toAnimatedSticker(
+				internalDir, file, eff.fitMode, eff.preferFps, eff.keyOut,
+				eff.keepAlpha, eff.animSize, eff.sizeCapBytes,
+				eff.trimStartMs, eff.trimEndMs, eff.autoCenter, eff.speed,
+			)
+			if (sticker != null && label != null) {
+				val (n, ms) = WebpProbe.frames(sticker)
+				return Preview(sticker, label, sticker.length(), n, ms)
+			}
+			if (animatedWebp) {
+				val static = StickerConverter.toStaticSticker(
+					context, imageLoader, internalDir, file, eff.keyOut,
+				)
+				if (static != null && label != null) {
+					return Preview(static, label, static.length(), 1, 0)
+				}
+				return Preview(file, stickerType, file.length(), -1, -1)
+			}
+			if (stickerType.startsWith("video/")) {
+				val looping = VideoTranscoder.toLoopingMp4(context, internalDir, file)
+				val viaLoop = if (looping != null) {
+					AnimatedStickerEncoder.toAnimatedSticker(
+						internalDir, looping, eff.fitMode, eff.preferFps, eff.keyOut,
+						eff.keepAlpha, eff.animSize, eff.sizeCapBytes,
+						eff.trimStartMs, eff.trimEndMs, eff.autoCenter, eff.speed,
+					)
+				} else {
+					null
+				}
+				if (viaLoop != null && label != null) {
+					val (n, ms) = WebpProbe.frames(viaLoop)
+					return Preview(viaLoop, label, viaLoop.length(), n, ms)
+				}
+				if (looping != null && "video/x.looping_mp4" in supportedMimes) {
+					return Preview(looping, "video/x.looping_mp4", looping.length(), -1, -1)
+				}
+				val static = StickerConverter.toStaticSticker(
+					context, imageLoader, internalDir, file, eff.keyOut,
+				)
+				if (static != null && label != null) {
+					return Preview(static, label, static.length(), 1, 0)
+				}
+				return Preview(file, stickerType, file.length(), -1, -1)
+			}
+			if (label != null) {
+				val static = StickerConverter.toStaticSticker(
+					context, imageLoader, internalDir, file, eff.keyOut,
+				)
+				if (static != null) {
+					return Preview(static, label, static.length(), 1, 0)
+				}
+			}
+			return Preview(file, stickerType, file.length(), -1, -1)
+		}
+		return null
+	}
+
+	private fun sendStickerLocked(file: File, opts: StickerOpts? = null) {
 		val stickerType = Utils.getMimeType(file) ?: "__unknown__"
 
 		// Static images are converted to spec-compliant stickers (512x512 WebP)
@@ -143,43 +335,24 @@ class StickerSender(
 		// convert everything to a supported sticker format instead of sending
 		// originals. With it off, accepted originals go as-is (WhatsApp shows
 		// its sticker dialog for GIFs) and only unsupported files convert.
-		val direct = context.getSharedPreferences("backup_prefs", Context.MODE_PRIVATE)
-			.getBoolean("directSend", true)
-		// Object fit 0-4 (configurable, default contain): contain/cover/fill/
-		// none/scale-down. Migrates the old binary cropCover setting (cover = 1).
-		val prefs = context.getSharedPreferences("backup_prefs", Context.MODE_PRIVATE)
-		val fitMode = prefs.getInt("objectFit", if (prefs.getBoolean("cropCover", false)) 1 else 0)
-		// Keep transparency in animated stickers (configurable, default on):
-		// transparent frames stay transparent instead of flattening to white.
-		val keepAlpha = prefs.getBoolean("keepAlpha", true)
-		// Internal render size 256-512 px (configurable, default 512): smaller
-		// content re-scaled to the 512 canvas WhatsApp requires.
-		val animSize = prefs.getInt("animSize", 512).coerceIn(256, 512)
-		// Animated size cap (configurable, default 500 KiB): files that do
-		// not fit are retried softer, halved, then fall back to static.
-		// 1 MB / unlimited tests whether WhatsApp accepts heavier
-		// animated WebP over the keyboard path.
-		val sizeCapBytes = when (prefs.getInt("sizeCap", 0)) {
-			1 -> 1_000_000
-			2 -> Int.MAX_VALUE
-			else -> 500_000
-		}
-		// Fps priority (configurable, default on): long animations keep smooth
-		// motion by trimming duration; off keeps the full duration and lowers
-		// fps instead. Softer quality is always the last resort.
-		val preferFps = context.getSharedPreferences("backup_prefs", Context.MODE_PRIVATE)
-			.getBoolean("preferFps", true)
-		// Key out uniform backgrounds (configurable, default off): solid
-		// white/black/etc. backgrounds become transparent via corner flood-fill.
-		val keyOut = context.getSharedPreferences("backup_prefs", Context.MODE_PRIVATE)
-			.getBoolean("keyOutBackground", false)
-		// Trim window (inicio-fin, configurable in ms, default full video):
-		// crops the sampled/conversion window instead of the file head.
-		val trimStartMs = prefs.getInt("trimStartMs", 0).toLong()
-		val trimEndMs = prefs.getInt("trimEndMs", 0).toLong()
-		val forceConvert = direct && stickerLabel() != null &&
+val eff = effective(opts)
+		val direct = eff.direct
+		val fitMode = eff.fitMode
+		val keepAlpha = eff.keepAlpha
+		val animSize = eff.animSize
+		val sizeCapBytes = eff.sizeCapBytes
+		val preferFps = eff.preferFps
+		val keyOut = eff.keyOut
+		val trimStartMs = eff.trimStartMs
+		val trimEndMs = eff.trimEndMs
+		val preset = eff.preset
+		val autoCenter = eff.autoCenter
+		val speed = eff.speed
+		val forceConvert = direct && stickerLabel(preset) != null &&
 			(stickerType.startsWith("image/") || stickerType.startsWith("video/"))
 		if (!forceConvert && stickerType != "image/svg+xml" &&
+			(stickerType == "image/gif" || stickerType == "image/webp" ||
+				stickerType.startsWith("video/")) &&
 			(stickerType in supportedMimes ||
 				"image/*" in supportedMimes && stickerType.startsWith("image/") ||
 				"video/*" in supportedMimes && stickerType.startsWith("video/"))
@@ -203,7 +376,7 @@ class StickerSender(
 			// dialog (raw videos land as video, no dialog). Falls back to
 			// the looping MP4 original when the GIF can't be built.
 			CoroutineScope(Dispatchers.IO).launch {
-				val gif = GifEncoder.encodeVideo(file, internalDir, fitMode, keyOut, trimStartMs, trimEndMs)
+				val gif = GifEncoder.encodeVideo(file, internalDir, fitMode, keyOut, trimStartMs, trimEndMs, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
 				if (gif != null) {
 					sendOriginal("image/gif", gif)
 					return@launch
@@ -220,7 +393,7 @@ class StickerSender(
 			// Dialog mode: animated WebP -> GIF so WhatsApp shows its own
 			// sticker dialog (the proven animated path) instead of a direct
 			// send. Falls through to the converter below on failure.
-			val gif = GifEncoder.encode(file, internalDir, fitMode, keyOut)
+			val gif = GifEncoder.encode(file, internalDir, fitMode, keyOut, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
 			if (gif != null) {
 				sendOriginal("image/gif", gif)
 				return
@@ -228,8 +401,8 @@ class StickerSender(
 		}
 		if (stickerType == "image/gif" || stickerType.startsWith("video/") || animatedWebp) {
 			CoroutineScope(Dispatchers.IO).launch {
-				val sticker = AnimatedStickerEncoder.toAnimatedSticker(internalDir, file, fitMode, preferFps, keyOut, keepAlpha, animSize, sizeCapBytes, trimStartMs, trimEndMs)
-				val label = stickerLabel()
+				val sticker = AnimatedStickerEncoder.toAnimatedSticker(internalDir, file, fitMode, preferFps, keyOut, keepAlpha, animSize, sizeCapBytes, trimStartMs, trimEndMs, autoCenter, speed, eff.keyOutAi)
+				val label = stickerLabel(preset)
 				if (sticker != null && label != null) {
 					if (!doCommitContent(label, sticker)) {
 						CoroutineScope(Dispatchers.Main).launch {
@@ -240,7 +413,7 @@ class StickerSender(
 					// Oversized/undecodable animated WebP: fall back to a static
 					// sticker of its first frame instead of a plain image.
 					val static = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut)
-					val staticLabel = stickerLabel()
+					val staticLabel = stickerLabel(preset)
 					if (static != null && staticLabel != null) {
 						if (!doCommitContent(staticLabel, static)) {
 							CoroutineScope(Dispatchers.Main).launch {
@@ -257,11 +430,11 @@ class StickerSender(
 					// Only if that fails too, send the MP4 itself or a static.
 					val looping = VideoTranscoder.toLoopingMp4(context, internalDir, file)
 					val viaLoop = if (looping != null) {
-						AnimatedStickerEncoder.toAnimatedSticker(internalDir, looping, fitMode, preferFps, keyOut, keepAlpha, animSize, sizeCapBytes, trimStartMs, trimEndMs)
+						AnimatedStickerEncoder.toAnimatedSticker(internalDir, looping, fitMode, preferFps, keyOut, keepAlpha, animSize, sizeCapBytes, trimStartMs, trimEndMs, autoCenter, speed, eff.keyOutAi)
 					} else {
 						null
 					}
-					val loopLabel = stickerLabel()
+					val loopLabel = stickerLabel(preset)
 					if (viaLoop != null && loopLabel != null) {
 						if (!doCommitContent(loopLabel, viaLoop)) {
 							CoroutineScope(Dispatchers.Main).launch {
@@ -276,7 +449,7 @@ class StickerSender(
 						}
 					} else {
 						val static = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut)
-						val staticLabel = stickerLabel()
+						val staticLabel = stickerLabel(preset)
 						if (static != null && staticLabel != null) {
 							if (!doCommitContent(staticLabel, static)) {
 								CoroutineScope(Dispatchers.Main).launch {
@@ -291,7 +464,7 @@ class StickerSender(
 					// Single-frame or undecodable GIF: in direct mode fall back
 					// to a static sticker instead of the original (dialog mode
 					// keeps the original so WhatsApp shows its dialog).
-					val lbl = stickerLabel()
+					val lbl = stickerLabel(preset)
 					if (direct && lbl != null) {
 						val static = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut)
 						if (static != null) {
@@ -313,7 +486,7 @@ class StickerSender(
 		if (stickerType.startsWith("image/")) {
 			CoroutineScope(Dispatchers.IO).launch {
 				val sticker = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut)
-				val label = stickerLabel()
+				val label = stickerLabel(preset)
 				if (sticker != null && label != null) {
 					if (!doCommitContent(label, sticker)) {
 						CoroutineScope(Dispatchers.Main).launch {
@@ -336,8 +509,8 @@ class StickerSender(
 	 * WhatsApp negotiates keyboard stickers as image/webp.wasticker, other apps
 	 * may accept plain image/webp.
 	 */
-	private fun stickerLabel(): String? {
-		if ("image/webp.wasticker" in supportedMimes) {
+	private fun stickerLabel(preset: Int = 0): String? {
+		if (preset == 0 && "image/webp.wasticker" in supportedMimes) {
 			return "image/webp.wasticker"
 		}
 		if (webpSupported()) {

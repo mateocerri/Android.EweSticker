@@ -314,6 +314,20 @@
 						style="@style/widthMatchHeightWrap"
 						android:orientation="horizontal">
 
+						<TextView
+							style="@style/body_text"
+							android:text="@string/options_preset" />
+
+						<Spinner
+							android:id="@+id/presetSp"
+							android:layout_width="wrap_content"
+							android:layout_height="wrap_content" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
 						<CheckBox
 							android:id="@+id/preferFps"
 							style="@style/checkbox" />
@@ -336,6 +350,20 @@
 							style="@style/body_text"
 							android:paddingBottom="@dimen/content_margin"
 							android:text="@string/options_key_out" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
+						<CheckBox
+							android:id="@+id/keyOutAi"
+							style="@style/checkbox" />
+
+						<TextView
+							style="@style/body_text"
+							android:paddingBottom="@dimen/content_margin"
+							android:text="@string/options_key_out_ai" />
 					</LinearLayout>
 
 					<LinearLayout
@@ -371,6 +399,34 @@
 							android:max="4"
 							android:min="2"
 							android:progress="4" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
+						<TextView
+							style="@style/body_text"
+							android:text="@string/options_auto_center" />
+
+						<Spinner
+							android:id="@+id/autoCenterSp"
+							android:layout_width="wrap_content"
+							android:layout_height="wrap_content" />
+					</LinearLayout>
+
+					<LinearLayout
+						style="@style/widthMatchHeightWrap"
+						android:orientation="horizontal">
+
+						<TextView
+							style="@style/body_text"
+							android:text="@string/options_play_speed" />
+
+						<Spinner
+							android:id="@+id/playSpeedSp"
+							android:layout_width="wrap_content"
+							android:layout_height="wrap_content" />
 					</LinearLayout>
 
 					<LinearLayout
