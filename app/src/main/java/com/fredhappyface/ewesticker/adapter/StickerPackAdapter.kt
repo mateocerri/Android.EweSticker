@@ -10,8 +10,16 @@ import androidx.recyclerview.widget.RecyclerView
 import coil.imageLoader
 import coil.request.ImageRequest
 import com.fredhappyface.ewesticker.R
+import com.fredhappyface.ewesticker.utilities.AnimatedStickerEncoder
 import com.fredhappyface.ewesticker.utilities.StickerClickListener
 import com.fredhappyface.ewesticker.view.StickerPackViewHolder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class StickerPackAdapter(
@@ -23,6 +31,10 @@ class StickerPackAdapter(
 ) :
 
 	RecyclerView.Adapter<StickerPackViewHolder>() {
+
+	// Video thumbnails: encoded one at a time, off the main thread.
+	private val thumbScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+	private val thumbSemaphore = Semaphore(1)
 
 	override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): StickerPackViewHolder {
 		val itemView = LayoutInflater.from(parent.context)
@@ -63,12 +75,39 @@ class StickerPackAdapter(
 		val view = holder.stickerThumbnail
 		holder.request?.dispose()
 		view.setImageDrawable(null)
+		if (file.extension.lowercase() in VIDEO_EXTENSIONS) {
+			// Video has no animated decoder: encode a small animated WebP once (cached by the encoder).
+			thumbScope.launch {
+				val thumb = thumbSemaphore.withPermit {
+					try {
+						AnimatedStickerEncoder.toAnimatedSticker(
+							internalDir = view.context.filesDir,
+							source = file,
+							animSize = THUMB_SIZE,
+							sizeCapBytes = THUMB_BYTES,
+							preferFps = true,
+						)
+					} catch (_: Exception) {
+						null
+					}
+				}
+				withContext(Dispatchers.Main) {
+					if (thumb != null && view.tag == file) loadThumb(holder, file, thumb)
+				}
+			}
+			return
+		}
+		loadThumb(holder, file, file)
+	}
+
+	private fun loadThumb(holder: StickerPackViewHolder, tagFile: File, source: File) {
+		val view = holder.stickerThumbnail
 		val request = ImageRequest.Builder(view.context)
-			.data(file)
+			.data(source)
 			.size(iconSize, iconSize)
 			.target(onSuccess = { drawable ->
 				// The view may have been recycled for another sticker meanwhile.
-				if (view.tag == file) {
+				if (view.tag == tagFile) {
 					view.setImageDrawable(drawable)
 					(drawable as? Animatable)?.start()
 				}
@@ -84,4 +123,10 @@ class StickerPackAdapter(
 	}
 
 	override fun getItemCount(): Int = stickers.size
+
+	companion object {
+		private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "3gp", "mov")
+		private const val THUMB_SIZE = 160
+		private const val THUMB_BYTES = 150_000
+	}
 }

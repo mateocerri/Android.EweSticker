@@ -11,7 +11,9 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.VideoView
-import androidx.activity.ComponentDialog
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +42,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -127,6 +135,7 @@ class StickerSheet(
 	// ---- UI state (Compose reads these) --------------------------------
 	private var output: File? by mutableStateOf(null)
 	private var outputMime by mutableStateOf("")
+	private var outputVersion by mutableIntStateOf(0)
 	private var meta by mutableStateOf("")
 	private var sendEnabled by mutableStateOf(false)
 	private var sourceFrame: Bitmap? by mutableStateOf(null)
@@ -220,6 +229,7 @@ class StickerSheet(
 			setViewTreeLifecycleOwner(owner)
 			setViewTreeViewModelStoreOwner(owner)
 			setViewTreeSavedStateRegistryOwner(owner)
+			setViewTreeOnBackPressedDispatcherOwner(owner)
 			setContent { SheetContent() }
 		}
 		val dialog = android.app.Dialog(themed)
@@ -233,7 +243,11 @@ class StickerSheet(
 			lp.width = WindowManager.LayoutParams.MATCH_PARENT
 			w.attributes = lp
 		}
+		// Only explicit Send/Cancel closes the sheet; outside taps and back do not.
+		dialog.setCancelable(false)
+		dialog.setCanceledOnTouchOutside(false)
 		dialog.setOnDismissListener {
+			XLog.i("sheet: dismissed")
 			job?.cancel()
 			owner.destroy()
 		}
@@ -300,6 +314,7 @@ class StickerSheet(
 					}
 					output = result.file
 					outputMime = result.mime
+					outputVersion++
 					meta = describe(result)
 					sendEnabled = true
 					lastFit = opts.fitMode ?: lastFit
@@ -487,9 +502,9 @@ class StickerSheet(
 					}
 
 					Spacer(Modifier.size(8.dp))
-					Row(verticalAlignment = Alignment.CenterVertically) {
+					Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
 						Text(stringResource(R.string.sheet_l_scale), fontSize = 13.sp)
-						Slider(
+						ThinSlider(
 							value = StickerSheetMath.scaleToProgress(edit.scale).toFloat(),
 							onValueChange = { p ->
 								edit = edit.copy(scale = StickerSheetMath.progressToScale(p.toInt()))
@@ -505,9 +520,9 @@ class StickerSheet(
 						) { Text(stringResource(R.string.sheet_reset), fontSize = 12.sp) }
 					}
 
-					Row(verticalAlignment = Alignment.CenterVertically) {
+					Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
 						Text(stringResource(R.string.sheet_l_speed), fontSize = 13.sp)
-						Slider(
+						ThinSlider(
 							value = speedIndex.toFloat(),
 							onValueChange = { speedIndex = it.toInt() },
 							onValueChangeFinished = { reconvert() },
@@ -527,7 +542,7 @@ class StickerSheet(
 					) { center = it; reconvert() }
 
 					if (isVideo && videoDurationMs > 0) {
-						Row(verticalAlignment = Alignment.CenterVertically) {
+						Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
 							Text(stringResource(R.string.sheet_l_trim), fontSize = 13.sp)
 							RangeSlider(
 								value = trimStart..trimEnd,
@@ -595,14 +610,16 @@ class StickerSheet(
 						addView(VideoView(ctx).apply { visibility = View.GONE; tag = "vid" })
 					}
 				},
-				update = { frame -> applyOutput(frame, output, outputMime) },
+				update = { frame -> applyOutput(frame, output, outputMime, outputVersion) },
 			)
 		}
 	}
 
-	private fun applyOutput(frame: FrameLayout, file: File?, mime: String) {
-		if (frame.tag == file) return
-		frame.tag = file
+	private fun applyOutput(frame: FrameLayout, file: File?, mime: String, version: Int) {
+		// Same path every reconvert: the version makes the tag change so the new output shows.
+		val tag = "${file?.absolutePath}#$version"
+		if (frame.tag == tag) return
+		frame.tag = tag
 		val img = frame.findViewWithTag<ImageView>("img")
 		val vid = frame.findViewWithTag<VideoView>("vid")
 		if (file == null) {
@@ -687,16 +704,46 @@ class StickerSheet(
 		}
 	}
 
+	/** Slider with a thin vertical thumb and no 48dp touch padding, so rows stay compact. */
+	@OptIn(ExperimentalMaterial3Api::class)
+	@Composable
+	private fun ThinSlider(
+		value: Float,
+		onValueChange: (Float) -> Unit,
+		onValueChangeFinished: (() -> Unit)?,
+		valueRange: ClosedFloatingPointRange<Float>,
+		modifier: Modifier = Modifier,
+		steps: Int = 0,
+	) {
+		val src = remember { MutableInteractionSource() }
+		CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+			Slider(
+				value = value,
+				onValueChange = onValueChange,
+				onValueChangeFinished = onValueChangeFinished,
+				valueRange = valueRange,
+				steps = steps,
+				modifier = modifier,
+				interactionSource = src,
+				thumb = { SliderDefaults.Thumb(interactionSource = src, thumbSize = DpSize(4.dp, 16.dp)) },
+			)
+		}
+	}
+
 	@Composable
 	private fun stringArrayResource(id: Int): Array<String> {
 		return LocalContext.current.resources.getStringArray(id)
 	}
 
 	/** Lifecycle, saved-state and view-model owner for the Compose content inside the IME dialog. */
-	private class SheetOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
+	private class SheetOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner, OnBackPressedDispatcherOwner {
 		private val registry = LifecycleRegistry(this)
 		private val savedState = SavedStateRegistryController.create(this)
 		private val store = ViewModelStore()
+		// Required by Material3 ExposedDropdownMenuBox (BackHandler) inside the IME dialog.
+		private val backDispatcher = OnBackPressedDispatcher()
+
+		override val onBackPressedDispatcher: OnBackPressedDispatcher get() = backDispatcher
 
 		init {
 			savedState.performRestore(null)
