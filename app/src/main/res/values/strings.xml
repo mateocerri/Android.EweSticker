@@ -73,6 +73,13 @@
 	<string name="sheet_l_center">Centering</string>
 	<string name="sheet_l_speed">Speed</string>
 	<string name="sheet_l_trim">Trim (ms)</string>
+	<string name="sheet_l_scale">Scale</string>
+	<string name="sheet_reset">Reset</string>
+	<string name="url_sticker_lbl">Add sticker from link</string>
+	<string name="url_sticker_hint">https://… (gif, webp, png, mp4, or a Giphy/Tenor page)</string>
+	<string name="url_sticker_button">Add from link</string>
+	<string name="url_sticker_added">Sticker added to the web pack</string>
+	<string name="url_sticker_failed">Could not add: %s</string>
 	<string name="sheet_send">Send</string>
 	<string name="sheet_cancel">Cancel</string>
 	<string name="sheet_remember">Remember these values</string>

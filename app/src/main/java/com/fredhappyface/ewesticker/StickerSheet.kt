@@ -1,6 +1,7 @@
 package com.fredhappyface.ewesticker
 
 import android.app.AlertDialog
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
@@ -53,6 +54,68 @@ class StickerSheet(
 	private var probedW: Int = 0
 	private var probedH: Int = 0
 	private var lastFit: Int = -1
+	// Manual crop/position/scale for this sticker. Stored per sticker, not
+	// per session: an edit belongs to the sticker it was made on.
+	private var edit: Utils.Edit = loadEdit()
+
+	private fun loadEdit(): Utils.Edit {
+		val k = stickerKey + "_ed_"
+		if (!sheetPrefs.contains(k + "scale")) return Utils.Edit.IDENTITY
+		return Utils.Edit(
+			scale = sheetPrefs.getFloat(k + "scale", 1f),
+			cx = sheetPrefs.getFloat(k + "cx", 0.5f),
+			cy = sheetPrefs.getFloat(k + "cy", 0.5f),
+			dx = sheetPrefs.getFloat(k + "dx", 0f),
+			dy = sheetPrefs.getFloat(k + "dy", 0f),
+		)
+	}
+
+	private fun saveEdit() {
+		val k = stickerKey + "_ed_"
+		val e = edit
+		if (e.isIdentity) {
+			sheetPrefs.edit().remove(k + "scale").remove(k + "cx").remove(k + "cy").remove(k + "dx").remove(k + "dy").apply()
+			return
+		}
+		sheetPrefs.edit()
+			.putFloat(k + "scale", e.scale)
+			.putFloat(k + "cx", e.cx)
+			.putFloat(k + "cy", e.cy)
+			.putFloat(k + "dx", e.dx)
+			.putFloat(k + "dy", e.dy)
+			.apply()
+	}
+
+	/**
+	 * Decodes one frame of the source for the live editor, downscaled to at
+	 * most 512 px. Videos use the frame at the trim start. BitmapFactory
+	 * (minSdk 26) for images; MediaMetadataRetriever for video.
+	 */
+	private fun loadSourceFrame(startMs: Long): Bitmap? {
+		return try {
+			val ext = source.extension.lowercase()
+			if (ext in setOf("mp4", "webm", "mkv", "3gp", "mov")) {
+				val r = MediaMetadataRetriever()
+				try {
+					r.setDataSource(source.absolutePath)
+					r.getFrameAtTime(startMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+				} finally {
+					r.release()
+				}
+			} else {
+				val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+				android.graphics.BitmapFactory.decodeFile(source.absolutePath, bounds)
+				var sample = 1
+				while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+				android.graphics.BitmapFactory.decodeFile(
+					source.absolutePath,
+					android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+				)
+			}
+		} catch (_: Exception) {
+			null
+		}
+	}
 
 	private fun memInt(name: String, def: Int): Int {
 		if (sheetPrefs.contains(stickerKey + "_" + name)) {
@@ -107,6 +170,10 @@ class StickerSheet(
 		val trimRange = view.findViewById<RangeSlider>(R.id.sheetTrimRange)
 		val trimStartEt = view.findViewById<EditText>(R.id.sheetTrimStartEt)
 		val trimEndEt = view.findViewById<EditText>(R.id.sheetTrimEndEt)
+		val editor = view.findViewById<StickerEditorView>(R.id.sheetEditor)
+		val scaleSb = view.findViewById<SeekBar>(R.id.sheetScaleSb)
+		val scaleLbl = view.findViewById<TextView>(R.id.sheetScaleLbl)
+		val resetBtn = view.findViewById<Button>(R.id.sheetResetBtn)
 
 		fun spinner(sp: Spinner, items: Array<String>, pos: Int): Spinner {
 			val adapter = ArrayAdapter(keyboard, R.layout.spinner_item, items)
@@ -145,7 +212,48 @@ class StickerSheet(
 				reconvert(preview, video, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSb, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
 			}
 		})
-		directCb.isChecked = memBool("directSend", true)
+		// Live editor: draws the source with the edit; drags report here.
+			val reconv = { reconvert(preview, video, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSb, speeds, directCb, keyOutCb, keepAlphaCb, trimRange)) }
+			editor.fitMode = fitSp.selectedItemPosition
+			editor.edit = edit
+			CoroutineScope(Dispatchers.IO).launch {
+				val frame = loadSourceFrame(memInt("trimStartMs", 0).toLong())
+				withContext(Dispatchers.Main) { editor.setSource(frame) }
+			}
+			editor.onEditChanged = { e, done ->
+				edit = e
+				scaleSb.progress = StickerEditorView.scaleToProgress(e.scale)
+				scaleLbl.text = "%.2f".format(e.scale)
+				if (done) {
+					saveEdit()
+					reconv()
+				}
+			}
+			scaleSb.progress = StickerEditorView.scaleToProgress(edit.scale)
+			scaleLbl.text = "%.2f".format(edit.scale)
+			scaleSb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+				override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+					if (!fromUser) return
+					val s = StickerEditorView.progressToScale(p)
+					edit = edit.copy(scale = s)
+					editor.edit = edit
+					scaleLbl.text = "%.2f".format(s)
+				}
+				override fun onStartTrackingTouch(sb: SeekBar) {}
+				override fun onStopTrackingTouch(sb: SeekBar) {
+					saveEdit()
+					reconv()
+				}
+			})
+			resetBtn.setOnClickListener {
+				edit = Utils.Edit.IDENTITY
+				editor.edit = edit
+				scaleSb.progress = StickerEditorView.scaleToProgress(1f)
+				scaleLbl.text = "1.00"
+				saveEdit()
+				reconv()
+			}
+			directCb.isChecked = memBool("directSend", true)
 		keyOutCb.isChecked = memBool("keyOutBackground", false)
 		keepAlphaCb.isChecked = memBool("keepAlpha", true)
 
@@ -199,11 +307,12 @@ class StickerSheet(
 		presetSp.onItemSelectedListener = selListener { changed() }
 		fitSp.onItemSelectedListener = selListener {
 			val newFit = fitSp.selectedItemPosition
+			editor.fitMode = newFit
 			val render = backupPrefs.getInt("animSize", 512).coerceIn(256, 512)
 			val ext = source.extension.lowercase()
 			val animated = ext == "gif" || ext == "webp" || ext == "mp4" || ext == "webm" || ext == "mkv" || ext == "3gp" || ext == "mov"
 			if (animated && probedW > 0 && lastFit >= 0 &&
-				Utils.objectFitRects(probedW, probedH, render, lastFit) == Utils.objectFitRects(probedW, probedH, render, newFit)) {
+				Utils.objectFitRects(probedW, probedH, render, lastFit, edit) == Utils.objectFitRects(probedW, probedH, render, newFit, edit)) {
 				XLog.i("sheet: fit $lastFit->$newFit identical rects, skip reconvert")
 				lastFit = newFit
 			} else {
@@ -282,6 +391,7 @@ class StickerSheet(
 			autoCenter = centerSp.selectedItemPosition,
 			speed = speeds[speedSb.progress.coerceIn(0, speeds.size - 1)],
 			preset = presetSp.selectedItemPosition,
+			edit = edit,
 			fromSheet = true,
 		)
 	}

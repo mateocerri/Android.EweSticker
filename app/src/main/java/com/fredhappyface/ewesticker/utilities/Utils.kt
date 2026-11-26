@@ -45,7 +45,69 @@ object Utils {
 	 * 4 scale-down (contain, never upscale).
 	 * @return source rect (null = whole image) plus destination rect.
 	 */
-	fun objectFitRects(srcW: Int, srcH: Int, dst: Int, mode: Int): Pair<Rect?, RectF> {
+	fun objectFitRects(srcW: Int, srcH: Int, dst: Int, mode: Int, edit: Edit = Edit.IDENTITY): Pair<Rect?, RectF> {
+		if (edit.isIdentity) return fitRects(srcW, srcH, dst, mode)
+		// Crop first: the edit picks a source window (zoom + center), the
+		// object-fit mode then fits that window, and the canvas placement
+		// scales/moves the result inside the square.
+		val win = edit.window(srcW, srcH)
+		val (sr, dr) = fitRects(win.width(), win.height(), dst, mode)
+		val src = if (sr == null) {
+			win
+		} else {
+			Rect(sr.left + win.left, sr.top + win.top, sr.right + win.left, sr.bottom + win.top)
+		}
+		return src to edit.place(dr, dst)
+	}
+
+	/**
+	 * Per-sticker manual edit from the sheet editor, all normalized:
+	 * [scale] 1 = fit as configured, >1 zooms into the source (crop),
+	 * <1 shrinks the content on the canvas. [cx]/[cy] pick the crop center
+	 * (0..1 of the source) when zoomed; [dx]/[dy] move the content on the
+	 * canvas (fraction of the canvas) when not zoomed.
+	 */
+	data class Edit(
+		val scale: Float = 1f,
+		val cx: Float = 0.5f,
+		val cy: Float = 0.5f,
+		val dx: Float = 0f,
+		val dy: Float = 0f,
+	) {
+		companion object {
+			val IDENTITY = Edit()
+		}
+
+		val isIdentity: Boolean
+			get() = scale == 1f && cx == 0.5f && cy == 0.5f && dx == 0f && dy == 0f
+
+		/** Cache-key fragment. Empty for identity, so unedited stickers keep their existing cache names. */
+		fun key(): String = if (isIdentity) "" else
+			"e" + listOf(scale, cx, cy, dx, dy).joinToString("_") { "%.3f".format(java.util.Locale.US, it) }
+
+		/** Source window in pixels: square-ish crop of size src/zoom centered on (cx, cy), clamped inside. */
+		fun window(srcW: Int, srcH: Int): Rect {
+			val zoom = scale.coerceAtLeast(1f)
+			val ww = srcW / zoom
+			val wh = srcH / zoom
+			val l = (cx * srcW - ww / 2f).coerceIn(0f, srcW - ww)
+			val t = (cy * srcH - wh / 2f).coerceIn(0f, srcH - wh)
+			return Rect(l.toInt(), t.toInt(), (l + ww).toInt().coerceAtMost(srcW), (t + wh).toInt().coerceAtMost(srcH))
+		}
+
+		/** Canvas placement: shrink by [scale] (when <1) about the moved center. */
+		fun place(dr: RectF, dst: Int): RectF {
+			val size = scale.coerceAtMost(1f)
+			val w = dr.width() * size
+			val h = dr.height() * size
+			val c = dst / 2f
+			val cxp = c + dx * dst
+			val cyp = c + dy * dst
+			return RectF(cxp - w / 2f, cyp - h / 2f, cxp + w / 2f, cyp + h / 2f)
+		}
+	}
+
+	private fun fitRects(srcW: Int, srcH: Int, dst: Int, mode: Int): Pair<Rect?, RectF> {
 		val d = dst.toFloat()
 		return when (mode) {
 			1 -> {

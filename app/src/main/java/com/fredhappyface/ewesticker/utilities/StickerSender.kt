@@ -138,6 +138,7 @@ class StickerSender(
 		val preferFps: Boolean? = null,
 		val sizeCapBytes: Int? = null,
 		val animSize: Int? = null,
+		val edit: Utils.Edit? = null,
 		val fromSheet: Boolean = false,
 	)
 
@@ -150,6 +151,7 @@ class StickerSender(
 	data class Eff(
 		val direct: Boolean,
 		val fitMode: Int,
+		val edit: Utils.Edit,
 		val keepAlpha: Boolean,
 		val animSize: Int,
 		val sizeCapBytes: Int,
@@ -171,6 +173,7 @@ class StickerSender(
 				?: prefs.getBoolean("directSend", true),
 			fitMode = opts?.fitMode
 				?: prefs.getInt("objectFit", if (prefs.getBoolean("cropCover", false)) 1 else 0),
+			edit = opts?.edit ?: Utils.Edit.IDENTITY,
 			keepAlpha = opts?.keepAlpha ?: prefs.getBoolean("keepAlpha", true),
 			animSize = (opts?.animSize ?: prefs.getInt("animSize", 512)).coerceIn(256, 512),
 			sizeCapBytes = (opts?.sizeCapBytes ?: when (prefs.getInt("sizeCap", 0)) {
@@ -248,7 +251,7 @@ class StickerSender(
 			// Sheet flow: honor trim/speed/fit/keyOut by re-encoding to GIF
 			// (WhatsApp dialog converts it) instead of passing through.
 			if (eff.fromSheet) {
-				val gif = GifEncoder.encodeGif(file, internalDir, eff.fitMode, eff.keyOut, eff.trimStartMs, eff.trimEndMs, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha)
+				val gif = GifEncoder.encodeGif(file, internalDir, eff.fitMode, eff.edit, eff.keyOut, eff.trimStartMs, eff.trimEndMs, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha)
 				if (gif != null) {
 					return Preview(gif, "image/gif", gif.length(), -1, -1)
 				}
@@ -259,7 +262,7 @@ class StickerSender(
 			"video/x.looping_mp4" in supportedMimes
 		) {
 			val gif = GifEncoder.encodeVideo(
-				file, internalDir, eff.fitMode, eff.keyOut,
+				file, internalDir, eff.fitMode, eff.edit, eff.keyOut,
 				eff.trimStartMs, eff.trimEndMs, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha,
 			)
 			if (gif != null) {
@@ -269,7 +272,7 @@ class StickerSender(
 		}
 		if (animatedWebp && !eff.direct) {
 			val gif = GifEncoder.encode(
-				file, internalDir, eff.fitMode, eff.keyOut, eff.trimStartMs, eff.trimEndMs, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha,
+				file, internalDir, eff.fitMode, eff.edit, eff.keyOut, eff.trimStartMs, eff.trimEndMs, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha,
 			)
 			if (gif != null) {
 				return Preview(gif, "image/gif", gif.length(), -1, -1)
@@ -279,7 +282,7 @@ class StickerSender(
 			stickerType.startsWith("video/") || animatedWebp
 		) {
 			val sticker = AnimatedStickerEncoder.toAnimatedSticker(
-				internalDir, file, eff.fitMode, eff.preferFps, eff.keyOut,
+				internalDir, file, eff.fitMode, eff.edit, eff.preferFps, eff.keyOut,
 				eff.keepAlpha, eff.animSize, eff.sizeCapBytes,
 				eff.trimStartMs, eff.trimEndMs, eff.autoCenter, eff.speed,
 			)
@@ -289,7 +292,7 @@ class StickerSender(
 			}
 			if (animatedWebp) {
 				val static = StickerConverter.toStaticSticker(
-					context, imageLoader, internalDir, file, eff.keyOut,
+					context, imageLoader, internalDir, file, eff.keyOut, eff.fitMode, eff.edit
 				)
 				if (static != null && label != null) {
 					return Preview(static, label, static.length(), 1, 0)
@@ -300,7 +303,7 @@ class StickerSender(
 				val looping = VideoTranscoder.toLoopingMp4(context, internalDir, file)
 				val viaLoop = if (looping != null) {
 					AnimatedStickerEncoder.toAnimatedSticker(
-						internalDir, looping, eff.fitMode, eff.preferFps, eff.keyOut,
+						internalDir, looping, eff.fitMode, eff.edit, eff.preferFps, eff.keyOut,
 						eff.keepAlpha, eff.animSize, eff.sizeCapBytes,
 						eff.trimStartMs, eff.trimEndMs, eff.autoCenter, eff.speed,
 					)
@@ -315,7 +318,7 @@ class StickerSender(
 					return Preview(looping, "video/x.looping_mp4", looping.length(), -1, -1)
 				}
 				val static = StickerConverter.toStaticSticker(
-					context, imageLoader, internalDir, file, eff.keyOut,
+					context, imageLoader, internalDir, file, eff.keyOut, eff.fitMode, eff.edit
 				)
 				if (static != null && label != null) {
 					return Preview(static, label, static.length(), 1, 0)
@@ -324,7 +327,7 @@ class StickerSender(
 			}
 			if (label != null) {
 				val static = StickerConverter.toStaticSticker(
-					context, imageLoader, internalDir, file, eff.keyOut,
+					context, imageLoader, internalDir, file, eff.keyOut, eff.fitMode, eff.edit
 				)
 				if (static != null) {
 					return Preview(static, label, static.length(), 1, 0)
@@ -336,7 +339,7 @@ class StickerSender(
 			// Static images: same call as the send path below, so the
 			// sheet previews exactly what a quick tap would send.
 			val static = StickerConverter.toStaticSticker(
-				context, imageLoader, internalDir, file, eff.keyOut,
+				context, imageLoader, internalDir, file, eff.keyOut, eff.fitMode, eff.edit
 			)
 			if (static != null && label != null) {
 				return Preview(static, label, static.length(), 1, 0)
@@ -360,6 +363,7 @@ class StickerSender(
 val eff = effective(opts)
 		val direct = eff.direct
 		val fitMode = eff.fitMode
+		val edit = eff.edit
 		val keepAlpha = eff.keepAlpha
 		val animSize = eff.animSize
 		val sizeCapBytes = eff.sizeCapBytes
@@ -391,7 +395,7 @@ val eff = effective(opts)
 			(stickerType in supportedMimes || "image/*" in supportedMimes)
 		) {
 			if (eff.fromSheet) {
-				val gif = GifEncoder.encodeGif(file, internalDir, fitMode, keyOut, trimStartMs, trimEndMs, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
+				val gif = GifEncoder.encodeGif(file, internalDir, fitMode, edit, keyOut, trimStartMs, trimEndMs, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
 				if (gif != null) {
 					sendOriginal("image/gif", gif)
 					return
@@ -405,7 +409,7 @@ val eff = effective(opts)
 			// dialog (raw videos land as video, no dialog). Falls back to
 			// the looping MP4 original when the GIF can't be built.
 			CoroutineScope(Dispatchers.IO).launch {
-				val gif = GifEncoder.encodeVideo(file, internalDir, fitMode, keyOut, trimStartMs, trimEndMs, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
+				val gif = GifEncoder.encodeVideo(file, internalDir, fitMode, edit, keyOut, trimStartMs, trimEndMs, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
 				if (gif != null) {
 					sendOriginal("image/gif", gif)
 					return@launch
@@ -422,7 +426,7 @@ val eff = effective(opts)
 			// Dialog mode: animated WebP -> GIF so WhatsApp shows its own
 			// sticker dialog (the proven animated path) instead of a direct
 			// send. Falls through to the converter below on failure.
-			val gif = GifEncoder.encode(file, internalDir, fitMode, keyOut, trimStartMs, trimEndMs, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
+			val gif = GifEncoder.encode(file, internalDir, fitMode, edit, keyOut, trimStartMs, trimEndMs, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
 			if (gif != null) {
 				sendOriginal("image/gif", gif)
 				return
@@ -430,7 +434,7 @@ val eff = effective(opts)
 		}
 		if (stickerType == "image/gif" || stickerType.startsWith("video/") || animatedWebp) {
 			CoroutineScope(Dispatchers.IO).launch {
-				val sticker = AnimatedStickerEncoder.toAnimatedSticker(internalDir, file, fitMode, preferFps, keyOut, keepAlpha, animSize, sizeCapBytes, trimStartMs, trimEndMs, autoCenter, speed, eff.keyOutAi)
+				val sticker = AnimatedStickerEncoder.toAnimatedSticker(internalDir, file, fitMode, edit, preferFps, keyOut, keepAlpha, animSize, sizeCapBytes, trimStartMs, trimEndMs, autoCenter, speed, eff.keyOutAi)
 				val label = stickerLabel(preset)
 				if (sticker != null && label != null) {
 					if (!doCommitContent(label, sticker)) {
@@ -441,7 +445,7 @@ val eff = effective(opts)
 				} else if (animatedWebp) {
 					// Oversized/undecodable animated WebP: fall back to a static
 					// sticker of its first frame instead of a plain image.
-					val static = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut)
+					val static = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut, fitMode, edit)
 					val staticLabel = stickerLabel(preset)
 					if (static != null && staticLabel != null) {
 						if (!doCommitContent(staticLabel, static)) {
@@ -459,7 +463,7 @@ val eff = effective(opts)
 					// Only if that fails too, send the MP4 itself or a static.
 					val looping = VideoTranscoder.toLoopingMp4(context, internalDir, file)
 					val viaLoop = if (looping != null) {
-						AnimatedStickerEncoder.toAnimatedSticker(internalDir, looping, fitMode, preferFps, keyOut, keepAlpha, animSize, sizeCapBytes, trimStartMs, trimEndMs, autoCenter, speed, eff.keyOutAi)
+						AnimatedStickerEncoder.toAnimatedSticker(internalDir, looping, fitMode, edit, preferFps, keyOut, keepAlpha, animSize, sizeCapBytes, trimStartMs, trimEndMs, autoCenter, speed, eff.keyOutAi)
 					} else {
 						null
 					}
@@ -477,7 +481,7 @@ val eff = effective(opts)
 							}
 						}
 					} else {
-						val static = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut)
+						val static = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut, fitMode, edit)
 						val staticLabel = stickerLabel(preset)
 						if (static != null && staticLabel != null) {
 							if (!doCommitContent(staticLabel, static)) {
@@ -495,7 +499,7 @@ val eff = effective(opts)
 					// keeps the original so WhatsApp shows its dialog).
 					val lbl = stickerLabel(preset)
 					if (direct && lbl != null) {
-						val static = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut)
+						val static = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut, fitMode, edit)
 						if (static != null) {
 							if (!doCommitContent(lbl, static)) {
 								CoroutineScope(Dispatchers.Main).launch {
@@ -514,7 +518,7 @@ val eff = effective(opts)
 		}
 		if (stickerType.startsWith("image/")) {
 			CoroutineScope(Dispatchers.IO).launch {
-				val sticker = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut)
+				val sticker = StickerConverter.toStaticSticker(context, imageLoader, internalDir, file, keyOut, fitMode, edit)
 				val label = stickerLabel(preset)
 				if (sticker != null && label != null) {
 					if (!doCommitContent(label, sticker)) {

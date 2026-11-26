@@ -33,9 +33,15 @@ import com.fredhappyface.ewesticker.adapter.StickerPackAdapter
 import com.fredhappyface.ewesticker.model.StickerPack
 import com.fredhappyface.ewesticker.utilities.Cache
 import com.fredhappyface.ewesticker.utilities.StickerClickListener
+import com.fredhappyface.ewesticker.utilities.StickerImporter
+import com.fredhappyface.ewesticker.utilities.StickerLibrary
 import com.fredhappyface.ewesticker.utilities.StickerSender
 import com.fredhappyface.ewesticker.utilities.Toaster
 import com.fredhappyface.ewesticker.utilities.startLogger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.min
@@ -69,6 +75,67 @@ class ImageKeyboard : InputMethodService(), StickerClickListener {
 	//  Load Packs
 	private lateinit var loadedPacks: HashMap<String, StickerPack>
 	private var allStickers: List<File> = listOf()
+	// Library stamp the loaded packs were built from; a new import moves it.
+	private var loadedStamp = -1L
+	private var syncing = false
+
+	/** (Re)reads every pack directory under the live library. */
+	private fun loadPacks() {
+		this.loadedPacks = HashMap()
+		this.allStickers = listOf()
+		val packs =
+			this.internalDir.listFiles { obj: File ->
+				obj.isDirectory && !obj.name.startsWith("__compatSticker__") && !obj.name.startsWith("__converted__")
+			}
+				?: arrayOf()
+		val all = mutableListOf<File>()
+		for (file in packs) {
+			val pack = StickerPack(file)
+			if (pack.stickerList.isNotEmpty()) {
+				this.loadedPacks[file.name] = pack
+			}
+			all += pack.stickerList
+		}
+		this.allStickers = all
+		this.loadedStamp = StickerLibrary.stamp(baseContext)
+		XLog.i("Loaded all packs: [${this.loadedPacks.keys.joinToString(", ")}]")
+	}
+
+	/**
+	 * Keeps the keyboard in step with the library without any manual reload:
+	 * 1. If the sticker folder changed on disk (signature differs), sync it in
+	 *    the background.
+	 * 2. If the library stamp moved (a sync or URL import finished, here or in
+	 *    the app), reload the packs and rebuild the pack bar.
+	 */
+	private fun refreshLibrary() {
+		if (StickerLibrary.stamp(baseContext) != loadedStamp) {
+			loadPacks()
+			if (::packsList.isInitialized) createPackIcons()
+		}
+		val path = sharedPreferences.getString("stickerDirPath", null) ?: return
+		if (syncing) return
+		syncing = true
+		CoroutineScope(Dispatchers.IO).launch {
+			try {
+				val importer = StickerImporter(baseContext, toaster, null)
+				val sig = importer.signature(path)
+				if (sig != backupSharedPreferences.getString("syncSig", null)) {
+					XLog.i("Sticker folder changed, syncing")
+					importer.importStickers(path)
+					backupSharedPreferences.edit().putString("syncSig", sig).apply()
+					withContext(Dispatchers.Main) {
+						loadPacks()
+						if (::packsList.isInitialized) createPackIcons()
+					}
+				}
+			} catch (e: Exception) {
+				XLog.w("Background sticker sync failed", e)
+			} finally {
+				syncing = false
+			}
+		}
+	}
 	private var activePack = ""
 
 	//  Caches
@@ -153,21 +220,7 @@ class ImageKeyboard : InputMethodService(), StickerClickListener {
 				).toInt()
 		this.toaster = Toaster(baseContext)
 		//  Load Packs
-		this.loadedPacks = HashMap()
-		val packs =
-			this.internalDir.listFiles { obj: File ->
-				obj.isDirectory && !obj.name.startsWith("__compatSticker__") && !obj.name.startsWith("__converted__")
-			}
-				?: arrayOf()
-		for (file in packs) {
-			val pack = StickerPack(file)
-			if (pack.stickerList.isNotEmpty()) {
-				this.loadedPacks[file.name] = pack
-			}
-			this.allStickers += pack.stickerList
-		}
-
-		XLog.i("Loaded all packs: [${this.loadedPacks.keys.joinToString(", ")}]")
+		loadPacks()
 		this.activePack = this.sharedPreferences.getString("activePack", "").toString()
 		//  Caches
 		this.sharedPreferences.getString("recentCache", "")?.let {
@@ -230,6 +283,7 @@ class ImageKeyboard : InputMethodService(), StickerClickListener {
 	 * @param restarting
 	 */
 	override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
+		refreshLibrary()
 		this.stickerSender = StickerSender(
 			this.baseContext,
 			this.toaster,

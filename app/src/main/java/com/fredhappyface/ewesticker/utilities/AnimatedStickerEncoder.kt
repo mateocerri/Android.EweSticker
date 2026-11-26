@@ -153,7 +153,7 @@ object AnimatedStickerEncoder {
 	suspend fun toAnimatedSticker(
 		internalDir: File,
 		source: File,
-		fitMode: Int = 0,
+		fitMode: Int = 0, edit: Utils.Edit = Utils.Edit.IDENTITY,
 		preferFps: Boolean = true,
 		keyOut: Boolean = false,
 		keepAlpha: Boolean = true,
@@ -171,7 +171,7 @@ object AnimatedStickerEncoder {
 		}
 		// Cache key versions the settings that change the output, so toggling
 		// fitMode/keyOut/preferFps/keepAlpha/animSize reconverts instead of serving stale bytes.
-		val outFile = File(internalDir, "__converted__/a${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}p${if (preferFps) 1 else 0}a${if (keepAlpha) 1 else 0}r${animSize}m${sizeCapBytes}t${trimStartMs}-${trimEndMs}x${speed}a${autoCenter}v$ENCODE_VERSION.webpi${if (keyOutAi) 1 else 0}v$ENCODE_VERSION.webp")
+		val outFile = File(internalDir, "__converted__/a${source.hashCode()}_c${fitMode}${edit.key()}k${if (keyOut) 1 else 0}p${if (preferFps) 1 else 0}a${if (keepAlpha) 1 else 0}r${animSize}m${sizeCapBytes}t${trimStartMs}-${trimEndMs}x${speed}a${autoCenter}v$ENCODE_VERSION.webpi${if (keyOutAi) 1 else 0}v$ENCODE_VERSION.webp")
 		if (outFile.exists() && outFile.length() <= sizeCapBytes && outFile.length() > 0) {
 			return outFile
 		}
@@ -193,12 +193,12 @@ object AnimatedStickerEncoder {
 			// cost 5-16 s on video (sequential MMR seeks); retries now only
 			// re-encode (~1 s each, parallel on Dispatchers.Default).
 			val enc = if (mime == "image/gif") {
-				decodeGif(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
+				decodeGif(source, MAX_FRAMES, fitMode, edit, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
 			} else if (mime == "image/webp") {
-				decodeWebpFrames(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
+				decodeWebpFrames(source, MAX_FRAMES, fitMode, edit, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
 			} else {
-				val indexed = sampleVideoIndexed(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
-				indexed ?: sampleVideo(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
+				val indexed = sampleVideoIndexed(source, MAX_FRAMES, fitMode, edit, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
+				indexed ?: sampleVideo(source, MAX_FRAMES, fitMode, edit, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
 			}
 			XLog.i("Decoded ${enc?.pendingSize ?: 0} frames from ${source.name} in ${SystemClock.elapsedRealtime() - t0}ms")
 			if (enc == null) {
@@ -302,7 +302,7 @@ object AnimatedStickerEncoder {
 	private suspend fun decodeGif(
 		source: File,
 		maxFrames: Int,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		quality: Int,
 		maxDurationMs: Long,
 		keyOut: Boolean = false,
@@ -328,7 +328,7 @@ object AnimatedStickerEncoder {
 				aiSeedOf(decoded.bitmap)?.let { keySeed = it.first; keyTol = it.second }
 				keySeeded = true
 			}
-			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
+			val normalized = normalize(decoded.bitmap, fitMode, edit, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
 			val durationMs = maxOf(MIN_FRAME_MS, delay)
 			if (totalMs + durationMs > maxDurationMs && enc.pendingSize > 0) {
 				normalized.recycle()
@@ -387,7 +387,7 @@ object AnimatedStickerEncoder {
 	 * decoder as fallback), normalized to 512x512, capped to MAX_FRAMES
 	 * and 10 s. Caller takes ownership (recycle after encoding).
 	 */
-	fun webpSnapshotsForGif(source: File, fitMode: Int, keyOut: Boolean, trimStartMs: Long = 0,
+	fun webpSnapshotsForGif(source: File, fitMode: Int, edit: Utils.Edit, keyOut: Boolean, trimStartMs: Long = 0,
 		trimEndMs: Long = 0, autoCenter: Int = 0, keyOutAi: Boolean = false, keepAlpha: Boolean = false): List<Pair<Bitmap, Int>>? {
 		val all = try {
 			decodeWebpFresco(source)
@@ -413,7 +413,7 @@ object AnimatedStickerEncoder {
 				if (keyOutAi) aiSeedOf(decoded.bitmap)?.let { keySeed = it.first; keyTol = it.second }
 				keySeeded = true
 			}
-			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, 512, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
+			val normalized = normalize(decoded.bitmap, fitMode, edit, keyOut, keepAlpha, 512, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
 			val durationMs = maxOf(MIN_FRAME_MS, delay)
 			if (totalMs + durationMs > MAX_DURATION_MS && out.isNotEmpty()) {
 				normalized.recycle()
@@ -432,7 +432,7 @@ object AnimatedStickerEncoder {
 	 */
 	fun gifSnapshots(
 		source: File,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		keyOut: Boolean,
 		trimStartMs: Long = 0,
 		trimEndMs: Long = 0,
@@ -460,7 +460,7 @@ object AnimatedStickerEncoder {
 				if (keyOutAi) aiSeedOf(decoded.bitmap)?.let { keySeed = it.first; keyTol = it.second }
 				keySeeded = true
 			}
-			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, 512, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
+			val normalized = normalize(decoded.bitmap, fitMode, edit, keyOut, keepAlpha, 512, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
 			val durationMs = maxOf(MIN_FRAME_MS, delay)
 			if (totalMs + durationMs > MAX_DURATION_MS && out.isNotEmpty()) {
 				normalized.recycle()
@@ -481,7 +481,7 @@ object AnimatedStickerEncoder {
 	 */
 	fun videoSnapshotsForGif(
 		source: File,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		keyOut: Boolean,
 		trimStartMs: Long = 0,
 		trimEndMs: Long = 0,
@@ -547,7 +547,7 @@ object AnimatedStickerEncoder {
 								aiSeedOf(bmp)?.let { keySeed = it.first; keyTol = it.second }
 								keySeeded = true
 							}
-							out.add(normalize(bmp, fitMode, keyOut, keepAlpha, 512, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift) to dur)
+							out.add(normalize(bmp, fitMode, edit, keyOut, keepAlpha, 512, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift) to dur)
 							taken++
 						} catch (_: Exception) {
 							try {
@@ -581,7 +581,7 @@ object AnimatedStickerEncoder {
 	private suspend fun decodeWebpFrames(
 		source: File,
 		maxFrames: Int,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		quality: Int,
 		maxDurationMs: Long,
 		keyOut: Boolean = false,
@@ -615,7 +615,7 @@ object AnimatedStickerEncoder {
 				aiSeedOf(decoded.bitmap)?.let { keySeed = it.first; keyTol = it.second }
 				keySeeded = true
 			}
-			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
+			val normalized = normalize(decoded.bitmap, fitMode, edit, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
 			val durationMs = maxOf(MIN_FRAME_MS, delay)
 			if (totalMs + durationMs > maxDurationMs && enc.pendingSize > 0) {
 				normalized.recycle()
@@ -651,7 +651,7 @@ object AnimatedStickerEncoder {
 	private suspend fun sampleVideoIndexed(
 		source: File,
 		maxFrames: Int,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		quality: Int,
 		maxDurationMs: Long,
 		keyOut: Boolean = false,
@@ -724,7 +724,7 @@ object AnimatedStickerEncoder {
 								aiSeedOf(bmp)?.let { keySeed = it.first; keyTol = it.second }
 								keySeeded = true
 							}
-							enc.add(normalize(bmp, fitMode, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift), dur)
+							enc.add(normalize(bmp, fitMode, edit, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift), dur)
 							taken++
 						} catch (_: Exception) {
 							try {
@@ -764,7 +764,7 @@ object AnimatedStickerEncoder {
 	private suspend fun sampleVideo(
 		source: File,
 		maxFrames: Int,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		quality: Int,
 		maxDurationMs: Long,
 		keyOut: Boolean = false,
@@ -851,7 +851,7 @@ object AnimatedStickerEncoder {
 				}
 				val tC = SystemClock.elapsedRealtime()
 				val dur = maxOf(MIN_FRAME_MS, (durationMs / count).toInt())
-				enc.add(normalize(raw, fitMode, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift), dur)
+				enc.add(normalize(raw, fitMode, edit, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift), dur)
 				convertMs += SystemClock.elapsedRealtime() - tC
 			}
 			XLog.i("Sampled ${source.name}: meta=${metaMs}ms fps=$fps retrieve=${retrieveMs}ms frames=$count kept=${enc.frames.size} skipped=$skipped retrieve=${retrieveMs}ms convert=${convertMs}ms total=${SystemClock.elapsedRealtime() - t0}ms")
@@ -1182,7 +1182,7 @@ object AnimatedStickerEncoder {
 
 	private fun normalize(
 		src: Bitmap,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		keyOut: Boolean = false,
 		keepAlpha: Boolean = false,
 		animSize: Int = 512,
@@ -1211,7 +1211,7 @@ object AnimatedStickerEncoder {
 			// 512x512 as WhatsApp requires.
 			val s = animSize.coerceIn(256, STICKER_SIZE)
 			val step = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-			val (srcRect, dstRect) = Utils.objectFitRects(fitSrc.width, fitSrc.height, s, fitMode)
+			val (srcRect, dstRect) = Utils.objectFitRects(fitSrc.width, fitSrc.height, s, fitMode, edit)
 			Canvas(step).drawBitmap(fitSrc, srcRect, dstRect, null)
 			val out = if (s < STICKER_SIZE) {
 				// Center the small render 1:1 on the 512 canvas. Never

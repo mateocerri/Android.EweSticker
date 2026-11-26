@@ -57,6 +57,8 @@ object StickerConverter {
 		internalDir: File,
 		source: File,
 		keyOut: Boolean = false,
+		fitModeOverride: Int? = null,
+		edit: Utils.Edit = Utils.Edit.IDENTITY,
 	): File? {
 		// Compliant sources go as-is — unless keyOut is on, in which case
 		// the background still has to be removed via the full pipeline.
@@ -69,9 +71,9 @@ object StickerConverter {
 		val prefs = context.getSharedPreferences("backup_prefs", Context.MODE_PRIVATE)
 		// Fit mode 0-4 (contain/cover/fill/none/scale-down); migrates the
 		// old binary cropCover setting (cover = 1).
-		val fitMode = prefs.getInt("objectFit", if (prefs.getBoolean("cropCover", false)) 1 else 0)
+		val fitMode = fitModeOverride ?: prefs.getInt("objectFit", if (prefs.getBoolean("cropCover", false)) 1 else 0)
 		val keepAlpha = prefs.getBoolean("keepAlpha", true)
-		val outFile = File(internalDir, "__converted__/s${source.hashCode()}f${fitMode}k${if (keyOut) 1 else 0}a${if (keepAlpha) 1 else 0}i${if (prefs.getBoolean("keyOutAi", false)) 1 else 0}.webp")
+		val outFile = File(internalDir, "__converted__/s${source.hashCode()}f${fitMode}${edit.key()}k${if (keyOut) 1 else 0}a${if (keepAlpha) 1 else 0}i${if (prefs.getBoolean("keyOutAi", false)) 1 else 0}.webp")
 		if (outFile.exists() && isCompliantStaticWebp(outFile)) {
 			return outFile
 		}
@@ -95,7 +97,7 @@ object StickerConverter {
 			if (bitmap.width <= 0 || bitmap.height <= 0) {
 				return null
 			}
-			bitmap = fitOrCover(bitmap, fitMode)
+			bitmap = fitOrCover(bitmap, fitMode, edit)
 			if (keyOut) {
 				val aiMask = if (prefs.getBoolean("keyOutAi", false) && AiMattor.isReady()) {
 					AiMattor.mask(bitmap)
@@ -148,9 +150,9 @@ object StickerConverter {
 	 * Scale to the sticker size on a fresh transparent canvas (Canvas copy,
 	 * never an alias of the source). Takes ownership of [src].
 	 */
-	private fun fitOrCover(src: Bitmap, fitMode: Int): Bitmap {
+	private fun fitOrCover(src: Bitmap, fitMode: Int, edit: Utils.Edit): Bitmap {
 		val out = Bitmap.createBitmap(STICKER_SIZE, STICKER_SIZE, Bitmap.Config.ARGB_8888)
-		val (srcRect, dstRect) = Utils.objectFitRects(src.width, src.height, STICKER_SIZE, fitMode)
+		val (srcRect, dstRect) = Utils.objectFitRects(src.width, src.height, STICKER_SIZE, fitMode, edit)
 		Canvas(out).drawBitmap(src, srcRect, dstRect, null)
 		src.recycle()
 		return out

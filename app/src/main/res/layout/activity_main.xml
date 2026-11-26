@@ -137,6 +137,26 @@
 						android:text="@string/reload_sticker_pack_button"
 						app:shapeAppearance="?attr/shapeAppearanceSmallComponent" />
 
+					<TextView
+						style="@style/body_text"
+						android:layout_marginVertical="@dimen/zero"
+						android:text="@string/url_sticker_lbl" />
+
+					<EditText
+						android:id="@+id/urlStickerEt"
+						style="@style/widthMatchHeightWrap"
+						android:hint="@string/url_sticker_hint"
+						android:importantForAutofill="no"
+						android:inputType="textUri"
+						android:maxLines="1" />
+
+					<Button
+						android:id="@+id/urlStickerBtn"
+						style="@style/button"
+						android:onClick="addFromUrl"
+						android:text="@string/url_sticker_button"
+						app:shapeAppearance="?attr/shapeAppearanceSmallComponent" />
+
 					<com.google.android.material.progressindicator.LinearProgressIndicator
 						android:id="@+id/linearProgressIndicator"
 						android:layout_width="match_parent"

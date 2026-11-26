@@ -309,6 +309,34 @@ class MainActivity : AppCompatActivity() {
 		}
 	}
 
+	/**
+	 * Called on button press: downloads the sticker behind a link into the
+	 * "web" pack (direct media, or a Giphy/Tenor page's og:image/og:video).
+	 *
+	 * @param ignoredView: View
+	 */
+	fun addFromUrl(ignoredView: View) {
+		val field = findViewById<android.widget.EditText>(R.id.urlStickerEt)
+		val url = field.text.toString()
+		val button = findViewById<Button>(R.id.urlStickerBtn)
+		button.isEnabled = false
+		lifecycleScope.launch(Dispatchers.IO) {
+			val result = com.fredhappyface.ewesticker.utilities.UrlStickerImporter.import(applicationContext, url)
+			withContext(Dispatchers.Main) {
+				button.isEnabled = true
+				when (result) {
+					is com.fredhappyface.ewesticker.utilities.UrlStickerImporter.Result.Ok -> {
+						field.text.clear()
+						toaster.toast(getString(R.string.url_sticker_added))
+					}
+					is com.fredhappyface.ewesticker.utilities.UrlStickerImporter.Result.Failed -> {
+						toaster.toast(getString(R.string.url_sticker_failed, result.reason))
+					}
+				}
+			}
+		}
+	}
+
 	/** Import files from storage to internal directory */
 	private fun importStickers(stickerDirPath: String) {
 		toaster.toast(getString(R.string.imported_010))
@@ -321,6 +349,9 @@ class MainActivity : AppCompatActivity() {
 		lifecycleScope.launch(Dispatchers.IO) {
 			val totalStickers =
 				StickerImporter(baseContext, toaster, progressBar).importStickers(stickerDirPath)
+				// Record what was just synced so the keyboard does not re-sync the same folder.
+				val sig = StickerImporter(baseContext, toaster, null).signature(stickerDirPath)
+				backupSharedPreferences.edit().putString("syncSig", sig).apply()
 
 			withContext(Dispatchers.Main) {
 				if (toaster.messages.size > 0) {

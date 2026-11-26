@@ -19,7 +19,7 @@ object GifEncoder {
 	fun encode(
 		source: File,
 		internalDir: File,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		keyOut: Boolean,
 		trimStartMs: Long = 0,
 		trimEndMs: Long = 0,
@@ -28,11 +28,11 @@ object GifEncoder {
 		speed: Float = 1f,
 		keepAlpha: Boolean = false,
 	): File? {
-		val frames = AnimatedStickerEncoder.webpSnapshotsForGif(source, fitMode, keyOut, trimStartMs, trimEndMs, autoCenter, keyOutAi, keepAlpha) ?: return null
+		val frames = AnimatedStickerEncoder.webpSnapshotsForGif(source, fitMode, edit, keyOut, trimStartMs, trimEndMs, autoCenter, keyOutAi, keepAlpha) ?: return null
 		return encodeFrames(
 			frames,
 			internalDir,
-			"__converted__/g${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}t${trimStartMs}-${trimEndMs}v$VERSION.gif",
+			"__converted__/g${source.hashCode()}_c${fitMode}${edit.key()}k${if (keyOut) 1 else 0}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}t${trimStartMs}-${trimEndMs}v$VERSION.gif",
 			source.name,
 			speed,
 		)
@@ -44,7 +44,7 @@ object GifEncoder {
 	fun encodeVideo(
 		source: File,
 		internalDir: File,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		keyOut: Boolean,
 		trimStartMs: Long = 0,
 		trimEndMs: Long = 0,
@@ -53,11 +53,11 @@ object GifEncoder {
 		speed: Float = 1f,
 		keepAlpha: Boolean = false,
 	): File? {
-		val frames = AnimatedStickerEncoder.videoSnapshotsForGif(source, fitMode, keyOut, trimStartMs, trimEndMs, autoCenter, keyOutAi, keepAlpha) ?: return null
+		val frames = AnimatedStickerEncoder.videoSnapshotsForGif(source, fitMode, edit, keyOut, trimStartMs, trimEndMs, autoCenter, keyOutAi, keepAlpha) ?: return null
 		return encodeFrames(
 			frames,
 			internalDir,
-			"__converted__/v${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}t${trimStartMs}-${trimEndMs}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}v$VERSION.gif",
+			"__converted__/v${source.hashCode()}_c${fitMode}${edit.key()}k${if (keyOut) 1 else 0}t${trimStartMs}-${trimEndMs}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}v$VERSION.gif",
 			source.name,
 			speed,
 		)
@@ -71,7 +71,7 @@ object GifEncoder {
 	fun encodeGif(
 		source: File,
 		internalDir: File,
-		fitMode: Int,
+		fitMode: Int, edit: Utils.Edit,
 		keyOut: Boolean,
 		trimStartMs: Long = 0,
 		trimEndMs: Long = 0,
@@ -80,11 +80,11 @@ object GifEncoder {
 		speed: Float = 1f,
 		keepAlpha: Boolean = false,
 	): File? {
-		val frames = AnimatedStickerEncoder.gifSnapshots(source, fitMode, keyOut, trimStartMs, trimEndMs, autoCenter, keyOutAi, keepAlpha) ?: return null
+		val frames = AnimatedStickerEncoder.gifSnapshots(source, fitMode, edit, keyOut, trimStartMs, trimEndMs, autoCenter, keyOutAi, keepAlpha) ?: return null
 		return encodeFrames(
 			frames,
 			internalDir,
-			"__converted__/g${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}t${trimStartMs}-${trimEndMs}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}v$VERSION.gif",
+			"__converted__/g${source.hashCode()}_c${fitMode}${edit.key()}k${if (keyOut) 1 else 0}t${trimStartMs}-${trimEndMs}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}v$VERSION.gif",
 			source.name,
 			speed,
 		)
