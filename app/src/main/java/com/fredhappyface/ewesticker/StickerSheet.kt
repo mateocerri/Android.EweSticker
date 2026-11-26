@@ -9,15 +9,21 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.VideoView
 import coil.load
+import com.elvishew.xlog.XLog
 import com.fredhappyface.ewesticker.utilities.StickerSender
+import com.fredhappyface.ewesticker.utilities.Utils
 import com.google.android.material.slider.RangeSlider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -38,7 +44,15 @@ class StickerSheet(
 	private val backupPrefs = keyboard.getSharedPreferences("backup_prefs", 0)
 	private val stickerKey = "s${source.name.hashCode()}"
 	private var job: Job? = null
+	// Overlapping conversions race: only the latest reconvert may touch the UI.
+	private var reconvertVersion = 0
+	private val reconvertMutex = Mutex()
 	private var videoDurationMs: Long = 0
+	// Fit-skip: probed source dims (0 = unknown) + last converted fit.
+	// Flipping fit modes with identical rects must not reconvert.
+	private var probedW: Int = 0
+	private var probedH: Int = 0
+	private var lastFit: Int = -1
 
 	private fun memInt(name: String, def: Int): Int {
 		if (sheetPrefs.contains(stickerKey + "_" + name)) {
@@ -76,13 +90,15 @@ class StickerSheet(
 		val themed = ContextThemeWrapper(keyboard, R.style.AppTheme)
 		val view = LayoutInflater.from(themed).inflate(R.layout.sticker_sheet, null)
 		val preview = view.findViewById<ImageView>(R.id.sheetPreview)
+		val video = view.findViewById<VideoView>(R.id.sheetVideo)
 		val meta = view.findViewById<TextView>(R.id.sheetMeta)
 		val sendBtn = view.findViewById<Button>(R.id.sheetSendBtn)
 		val cancelBtn = view.findViewById<Button>(R.id.sheetCancelBtn)
 		val presetSp = view.findViewById<Spinner>(R.id.sheetPresetSp)
 		val fitSp = view.findViewById<Spinner>(R.id.sheetFitSp)
 		val centerSp = view.findViewById<Spinner>(R.id.sheetCenterSp)
-		val speedSp = view.findViewById<Spinner>(R.id.sheetSpeedSp)
+		val speedSb = view.findViewById<SeekBar>(R.id.sheetSpeedSb)
+		val speedLbl = view.findViewById<TextView>(R.id.sheetSpeedLbl)
 		val directCb = view.findViewById<CheckBox>(R.id.sheetDirectCb)
 		val keyOutCb = view.findViewById<CheckBox>(R.id.sheetKeyOutCb)
 		val keepAlphaCb = view.findViewById<CheckBox>(R.id.sheetKeepAlphaCb)
@@ -114,9 +130,21 @@ class StickerSheet(
 			keyboard.resources.getStringArray(R.array.auto_center_names),
 			memInt("autoCenter", 0),
 		)
-		val speeds = floatArrayOf(0.5f, 1f, 1.5f, 2f)
-		val speedNames = keyboard.resources.getStringArray(R.array.play_speed_names)
-		spinner(speedSp, speedNames, speeds.indexOfFirst { it == memFloat("playSpeed", 1f) }.takeIf { it >= 0 } ?: 1)
+		val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 3f, 4f)
+		fun speedName(v: Float) = (if (v == v.toInt().toFloat()) v.toInt().toString() else v.toString()) + "\u00d7"
+		val memSpeed = memFloat("playSpeed", 1f)
+		var bestSpeed = 0
+		for (i in speeds.indices) if (kotlin.math.abs(speeds[i] - memSpeed) < kotlin.math.abs(speeds[bestSpeed] - memSpeed)) bestSpeed = i
+		speedSb.max = speeds.size - 1
+		speedSb.progress = bestSpeed
+		speedLbl.text = speedName(speeds[bestSpeed])
+		speedSb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+			override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) { speedLbl.text = speedName(speeds[p.coerceIn(speeds.indices)]) }
+			override fun onStartTrackingTouch(sb: SeekBar) {}
+			override fun onStopTrackingTouch(sb: SeekBar) {
+				reconvert(preview, video, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSb, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
+			}
+		})
 		directCb.isChecked = memBool("directSend", true)
 		keyOutCb.isChecked = memBool("keyOutBackground", false)
 		keepAlphaCb.isChecked = memBool("keepAlpha", true)
@@ -146,7 +174,7 @@ class StickerSheet(
 			trimRange.addOnSliderTouchListener(object : RangeSlider.OnSliderTouchListener {
 				override fun onStartTrackingTouch(slider: RangeSlider) {}
 				override fun onStopTrackingTouch(slider: RangeSlider) {
-					reconvert(preview, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSp, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
+					reconvert(preview, video, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSb, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
 				}
 			})
 			fun commitTrimEdits() {
@@ -157,7 +185,7 @@ class StickerSheet(
 					e = durF
 				}
 				trimRange.setValues(s, e)
-				reconvert(preview, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSp, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
+				reconvert(preview, video, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSb, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
 			}
 			trimStartEt.setOnEditorActionListener { _, _, _ -> commitTrimEdits(); true }
 			trimEndEt.setOnEditorActionListener { _, _, _ -> commitTrimEdits(); true }
@@ -166,12 +194,24 @@ class StickerSheet(
 		}
 
 		fun changed() {
-			reconvert(preview, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSp, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
+			reconvert(preview, video, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSb, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
 		}
 		presetSp.onItemSelectedListener = selListener { changed() }
-		fitSp.onItemSelectedListener = selListener { changed() }
+		fitSp.onItemSelectedListener = selListener {
+			val newFit = fitSp.selectedItemPosition
+			val render = backupPrefs.getInt("animSize", 512).coerceIn(256, 512)
+			val ext = source.extension.lowercase()
+			val animated = ext == "gif" || ext == "webp" || ext == "mp4" || ext == "webm" || ext == "mkv" || ext == "3gp" || ext == "mov"
+			if (animated && probedW > 0 && lastFit >= 0 &&
+				Utils.objectFitRects(probedW, probedH, render, lastFit) == Utils.objectFitRects(probedW, probedH, render, newFit)) {
+				XLog.i("sheet: fit $lastFit->$newFit identical rects, skip reconvert")
+				lastFit = newFit
+			} else {
+				lastFit = newFit
+				changed()
+			}
+		}
 		centerSp.onItemSelectedListener = selListener { changed() }
-		speedSp.onItemSelectedListener = selListener { changed() }
 		directCb.setOnCheckedChangeListener { _, _ -> changed() }
 		keyOutCb.setOnCheckedChangeListener { _, _ -> changed() }
 		keepAlphaCb.setOnCheckedChangeListener { _, _ -> changed() }
@@ -187,19 +227,23 @@ class StickerSheet(
 			lp.token = keyboard.sheetRoot().windowToken
 			w.attributes = lp
 		}
-		cancelBtn.setOnClickListener { dialog.dismiss() }
+		cancelBtn.setOnClickListener { video.stopPlayback(); dialog.dismiss() }
 		sendBtn.setOnClickListener {
-			val opts = currentOpts(presetSp, fitSp, centerSp, speedSp, speeds, directCb, keyOutCb, keepAlphaCb, trimRange)
+			val opts = currentOpts(presetSp, fitSp, centerSp, speedSb, speeds, directCb, keyOutCb, keepAlphaCb, trimRange)
 			if (rememberCb.isChecked) {
 				remember(opts)
 			}
+			video.stopPlayback()
 			keyboard.sendStickerWithOpts(source, opts)
 			dialog.dismiss()
+		}
+		CoroutineScope(Dispatchers.IO).launch {
+			probeDims()?.let { probedW = it.first; probedH = it.second }
 		}
 		preview.setImageResource(android.R.color.transparent)
 		meta.text = keyboard.getString(R.string.sheet_converting)
 		dialog.show()
-		reconvert(preview, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSp, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
+		reconvert(preview, video, meta, sendBtn, currentOpts(presetSp, fitSp, centerSp, speedSb, speeds, directCb, keyOutCb, keepAlphaCb, trimRange))
 	}
 
 	private fun selListener(onSel: () -> Unit): android.widget.AdapterView.OnItemSelectedListener {
@@ -215,7 +259,7 @@ class StickerSheet(
 		presetSp: Spinner,
 		fitSp: Spinner,
 		centerSp: Spinner,
-		speedSp: Spinner,
+		speedSb: SeekBar,
 		speeds: FloatArray,
 		directCb: CheckBox,
 		keyOutCb: CheckBox,
@@ -236,8 +280,9 @@ class StickerSheet(
 			trimStartMs = trimStart,
 			trimEndMs = trimEnd,
 			autoCenter = centerSp.selectedItemPosition,
-			speed = speeds[speedSp.selectedItemPosition.coerceIn(0, speeds.size - 1)],
+			speed = speeds[speedSb.progress.coerceIn(0, speeds.size - 1)],
 			preset = presetSp.selectedItemPosition,
+			fromSheet = true,
 		)
 	}
 
@@ -269,30 +314,118 @@ class StickerSheet(
 		backup.apply()
 	}
 
+	/**
+	 * One-time source dims probe (IO thread): video via metadata,
+	 * GIF/WebP via the platform decoder intrinsic size (= container
+	 * canvas, the same dims the conversion decoders composite).
+	 * Null when unknown: then the sheet always reconverts (safe
+	 * direction). Statics are cheap, so they are not probed.
+	 */
+	private fun probeDims(): Pair<Int, Int>? {
+		return try {
+			when (source.extension.lowercase()) {
+				"mp4", "webm", "mkv", "3gp", "mov" -> {
+					val r = MediaMetadataRetriever()
+					r.setDataSource(source.absolutePath)
+					val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+					val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+					r.release()
+					if (w > 0 && h > 0) w to h else null
+				}
+				"gif", "webp" -> {
+					if (android.os.Build.VERSION.SDK_INT < 28) {
+						null
+					} else {
+						val d = android.graphics.ImageDecoder.decodeDrawable(
+							android.graphics.ImageDecoder.createSource(source),
+						)
+						val w = d.intrinsicWidth
+						val h = d.intrinsicHeight
+						(d as? android.graphics.drawable.BitmapDrawable)?.bitmap?.recycle()
+						if (w > 0 && h > 0) w to h else null
+					}
+				}
+				else -> null
+			}
+		} catch (_: Exception) {
+			null
+		}
+	}
+
 	private fun reconvert(
 		preview: ImageView,
+		video: VideoView,
 		meta: TextView,
 		sendBtn: Button,
 		opts: StickerSender.StickerOpts,
 	) {
 		job?.cancel()
+		val myVer = ++reconvertVersion
 		sendBtn.isEnabled = false
 		meta.text = keyboard.getString(R.string.sheet_converting)
 		job = CoroutineScope(Dispatchers.IO).launch {
-			val result = try {
-				sender.previewSticker(source, opts)
-			} catch (_: Exception) {
-				null
+			// Serialize: an older conversion must never overwrite a newer one.
+			reconvertMutex.withLock {
+				if (myVer != reconvertVersion) return@launch
+				val result = try {
+					sender.previewSticker(source, opts)
+				} catch (_: Exception) {
+					null
+				}
+			// Telemetry: does the platform decoder see our muxed webp as animated?
+			if (result != null && result.mime == "image/webp" && android.os.Build.VERSION.SDK_INT >= 28) {
+				try {
+					val d = android.graphics.ImageDecoder.decodeDrawable(
+						android.graphics.ImageDecoder.createSource(result.file),
+					)
+					XLog.i("webp probe: ${result.file.name} -> ${d.javaClass.simpleName}")
+				} catch (e: Exception) {
+					XLog.w("webp probe failed for ${result.file.name}", e)
+				}
 			}
 			withContext(Dispatchers.Main) {
+				if (myVer != reconvertVersion) return@withContext
 				if (result == null) {
 					meta.text = "?"
 					return@withContext
 				}
-				preview.load(result.file)
+				if (result.mime.startsWith("video/")) {
+					preview.visibility = android.view.View.GONE
+					video.visibility = android.view.View.VISIBLE
+					video.setOnPreparedListener { mp ->
+						mp.isLooping = true
+						mp.setVolume(0f, 0f)
+					}
+					video.setVideoPath(result.file.absolutePath)
+					video.start()
+				} else {
+					video.stopPlayback()
+					video.visibility = android.view.View.GONE
+					preview.visibility = android.view.View.VISIBLE
+					if (result.mime == "image/gif" && android.os.Build.VERSION.SDK_INT >= 28) {
+						// Coil does not always animate our GIFs; play them with
+						// the platform decoder directly. The probe line tells
+						// whether the file itself is animated.
+						try {
+							val d = android.graphics.ImageDecoder.decodeDrawable(
+								android.graphics.ImageDecoder.createSource(result.file),
+							)
+							XLog.i("gif probe: ${result.file.name} -> ${d.javaClass.simpleName}")
+							preview.setImageDrawable(d)
+							(d as? android.graphics.drawable.AnimatedImageDrawable)?.start()
+						} catch (e: Exception) {
+							XLog.w("gif probe failed for ${result.file.name}", e)
+							preview.load(result.file)
+						}
+					} else {
+						preview.load(result.file)
+					}
+				}
+				lastFit = opts.fitMode ?: lastFit
 				meta.text = describe(result)
 				sendBtn.isEnabled = true
 			}
+		}
 		}
 	}
 

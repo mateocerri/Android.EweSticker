@@ -88,7 +88,7 @@ object AnimatedStickerEncoder {
 	 * Encoder version in the cache key: bump when the encoder/mux/probe
 	 * changes so old conversions reconvert instead of serving stale bytes.
 	 */
-	private const val ENCODE_VERSION = 92
+	private const val ENCODE_VERSION = 94
 
 	// Decode functions hand back the DeltaEncoder itself (decode-once): the caller drives finish()/decimate()/release().
 
@@ -120,6 +120,34 @@ object AnimatedStickerEncoder {
 			if (fileMs > 0) fileMs else start + maxDurationMs
 		}
 		return start to maxOf(0, minOf(end - start, maxDurationMs))
+	}
+
+	/**
+	 * Frame-list trim window (inicio-fin) for already-decoded GIF/WebP
+	 * frames: keeps frames intersecting [startMs, endMs) on source time.
+	 * [endMs] <= 0 means to the end. Dropped frames are recycled here so
+	 * callers only own what they keep. No-op fast path when untrimmed.
+	 */
+	private fun <T> trimWindowFrames(
+		all: List<T>,
+		delayOf: (T) -> Int,
+		bitmapOf: (T) -> Bitmap,
+		startMs: Long,
+		endMs: Long,
+	): List<T> {
+		if (startMs <= 0 && endMs <= 0) return all
+		val out = ArrayList<T>(all.size)
+		var t = 0L
+		for (f in all) {
+			val d = maxOf(MIN_FRAME_MS, delayOf(f)).toLong()
+			if (t + d > startMs && (endMs <= 0 || t < endMs)) {
+				out.add(f)
+			} else {
+				bitmapOf(f).recycle()
+			}
+			t += d
+		}
+		return out
 	}
 
 	suspend fun toAnimatedSticker(
@@ -165,9 +193,9 @@ object AnimatedStickerEncoder {
 			// cost 5-16 s on video (sequential MMR seeks); retries now only
 			// re-encode (~1 s each, parallel on Dispatchers.Default).
 			val enc = if (mime == "image/gif") {
-				decodeGif(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi)
+				decodeGif(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
 			} else if (mime == "image/webp") {
-				decodeWebpFrames(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi)
+				decodeWebpFrames(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
 			} else {
 				val indexed = sampleVideoIndexed(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
 				indexed ?: sampleVideo(source, MAX_FRAMES, fitMode, quality, durationCapMs, keyOut, keepAlpha, animSize, autoCenter, keyOutAi, trimStartMs, trimEndMs)
@@ -282,6 +310,8 @@ object AnimatedStickerEncoder {
 		animSize: Int = 512,
 		autoCenter: Int = 0,
 		keyOutAi: Boolean = false,
+		trimStartMs: Long = 0,
+		trimEndMs: Long = 0,
 	): DeltaEncoder? {
 		val all = GifDecoder.decode(source)
 		val enc = DeltaEncoder(quality, keepAlpha)
@@ -290,17 +320,15 @@ object AnimatedStickerEncoder {
 		// background never moves, re-detecting per frame blinks it back.
 		var keySeed: Int? = null
 		var keySeeded = false
+		var keyTol = KEY_TOLERANCE
 			val fixedShift = if (autoCenter >= 3) floatArrayOf(Float.NaN, Float.NaN) else null
-		var aiMask: FloatArray? = null
-		for ((decoded, delay) in stride(all, { it.delayMs }, { it.bitmap }, maxFrames)) {
+		for ((decoded, delay) in stride(trimWindowFrames(all, { it.delayMs }, { it.bitmap }, trimStartMs, trimEndMs), { it.delayMs }, { it.bitmap }, maxFrames)) {
 			if (keyOut && !keySeeded) {
 				keySeed = sampleKeyOutColor(decoded.bitmap)
-				if (keyOutAi && aiMask == null && AiMattor.isReady()) {
-					aiMask = AiMattor.mask(decoded.bitmap)
-				}
+				aiSeedOf(decoded.bitmap)?.let { keySeed = it.first; keyTol = it.second }
 				keySeeded = true
 			}
-			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, animSize, keySeed, autoCenter = autoCenter, aiMask = aiMask, fixedShift = fixedShift)
+			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
 			val durationMs = maxOf(MIN_FRAME_MS, delay)
 			if (totalMs + durationMs > maxDurationMs && enc.pendingSize > 0) {
 				normalized.recycle()
@@ -359,7 +387,8 @@ object AnimatedStickerEncoder {
 	 * decoder as fallback), normalized to 512x512, capped to MAX_FRAMES
 	 * and 10 s. Caller takes ownership (recycle after encoding).
 	 */
-	fun webpSnapshotsForGif(source: File, fitMode: Int, keyOut: Boolean, autoCenter: Int = 0, keyOutAi: Boolean = false, keepAlpha: Boolean = false): List<Pair<Bitmap, Int>>? {
+	fun webpSnapshotsForGif(source: File, fitMode: Int, keyOut: Boolean, trimStartMs: Long = 0,
+		trimEndMs: Long = 0, autoCenter: Int = 0, keyOutAi: Boolean = false, keepAlpha: Boolean = false): List<Pair<Bitmap, Int>>? {
 		val all = try {
 			decodeWebpFresco(source)
 		} catch (_: Exception) {
@@ -374,13 +403,64 @@ object AnimatedStickerEncoder {
 		}
 		val out = ArrayList<Pair<Bitmap, Int>>()
 		var totalMs = 0
-		var aiMask: FloatArray? = null
+		var keySeed: Int? = null
+		var keySeeded = false
+		var keyTol = KEY_TOLERANCE
 		val fixedShift = if (autoCenter >= 3) floatArrayOf(Float.NaN, Float.NaN) else null
-		for ((decoded, delay) in stride(all, { it.delayMs }, { it.bitmap }, MAX_FRAMES)) {
-			if (keyOut && keyOutAi && aiMask == null && AiMattor.isReady()) {
-				aiMask = AiMattor.mask(decoded.bitmap)
+		for ((decoded, delay) in stride(trimWindowFrames(all, { it.delayMs }, { it.bitmap }, trimStartMs, trimEndMs), { it.delayMs }, { it.bitmap }, MAX_FRAMES)) {
+			if (keyOut && !keySeeded) {
+				keySeed = sampleKeyOutColor(decoded.bitmap)
+				if (keyOutAi) aiSeedOf(decoded.bitmap)?.let { keySeed = it.first; keyTol = it.second }
+				keySeeded = true
 			}
-			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, 512, autoCenter = autoCenter, aiMask = aiMask, fixedShift = fixedShift)
+			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, 512, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
+			val durationMs = maxOf(MIN_FRAME_MS, delay)
+			if (totalMs + durationMs > MAX_DURATION_MS && out.isNotEmpty()) {
+				normalized.recycle()
+				break
+			}
+			out.add(normalized to durationMs)
+			totalMs += durationMs
+		}
+		return out.ifEmpty { null }
+	}
+
+	/**
+	 * GIF frames as normalized 512 snapshots for GIF export (dialog-mode
+	 * GIFs from the sheet: trim/speed/fit/keyOut apply instead of passing
+	 * the original through). Same window rule as [webpSnapshotsForGif].
+	 */
+	fun gifSnapshots(
+		source: File,
+		fitMode: Int,
+		keyOut: Boolean,
+		trimStartMs: Long = 0,
+		trimEndMs: Long = 0,
+		autoCenter: Int = 0,
+		keyOutAi: Boolean = false,
+		keepAlpha: Boolean = false,
+	): List<Pair<Bitmap, Int>>? {
+		val all = try {
+			GifDecoder.decode(source)
+		} catch (_: Exception) {
+			return null
+		}
+		if (all.isEmpty()) {
+			return null
+		}
+		val out = ArrayList<Pair<Bitmap, Int>>()
+		var totalMs = 0
+		var keySeed: Int? = null
+		var keySeeded = false
+		var keyTol = KEY_TOLERANCE
+		val fixedShift = if (autoCenter >= 3) floatArrayOf(Float.NaN, Float.NaN) else null
+		for ((decoded, delay) in stride(trimWindowFrames(all, { it.delayMs }, { it.bitmap }, trimStartMs, trimEndMs), { it.delayMs }, { it.bitmap }, MAX_FRAMES)) {
+			if (keyOut && !keySeeded) {
+				keySeed = sampleKeyOutColor(decoded.bitmap)
+				if (keyOutAi) aiSeedOf(decoded.bitmap)?.let { keySeed = it.first; keyTol = it.second }
+				keySeeded = true
+			}
+			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, 512, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
 			val durationMs = maxOf(MIN_FRAME_MS, delay)
 			if (totalMs + durationMs > MAX_DURATION_MS && out.isNotEmpty()) {
 				normalized.recycle()
@@ -437,8 +517,8 @@ object AnimatedStickerEncoder {
 			val out = ArrayList<Pair<Bitmap, Int>>()
 			var keySeed: Int? = null
 			var keySeeded = false
+			var keyTol = KEY_TOLERANCE
 			val fixedShift = if (autoCenter >= 3) floatArrayOf(Float.NaN, Float.NaN) else null
-			var aiMask: FloatArray? = null
 			var taken = 0
 			// Absolute frame index where the trim window starts.
 			val startBase = if (totalFrames > 0 && fileMs > 0) {
@@ -464,12 +544,10 @@ object AnimatedStickerEncoder {
 						try {
 							if (keyOut && !keySeeded) {
 								keySeed = sampleKeyOutColor(bmp)
-								if (keyOutAi && aiMask == null && AiMattor.isReady()) {
-									aiMask = AiMattor.mask(bmp)
-								}
+								aiSeedOf(bmp)?.let { keySeed = it.first; keyTol = it.second }
 								keySeeded = true
 							}
-							out.add(normalize(bmp, fitMode, keyOut, keepAlpha, 512, keySeed, autoCenter = autoCenter, aiMask = aiMask, fixedShift = fixedShift) to dur)
+							out.add(normalize(bmp, fitMode, keyOut, keepAlpha, 512, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift) to dur)
 							taken++
 						} catch (_: Exception) {
 							try {
@@ -511,6 +589,8 @@ object AnimatedStickerEncoder {
 		animSize: Int = 512,
 		autoCenter: Int = 0,
 		keyOutAi: Boolean = false,
+		trimStartMs: Long = 0,
+		trimEndMs: Long = 0,
 	): DeltaEncoder? {
 		val t0 = SystemClock.elapsedRealtime()
 		var frescoMs = 0L
@@ -527,17 +607,15 @@ object AnimatedStickerEncoder {
 		// background never moves, re-detecting per frame blinks it back.
 		var keySeed: Int? = null
 		var keySeeded = false
+		var keyTol = KEY_TOLERANCE
 			val fixedShift = if (autoCenter >= 3) floatArrayOf(Float.NaN, Float.NaN) else null
-		var aiMask: FloatArray? = null
-		for ((decoded, delay) in stride(all, { it.delayMs }, { it.bitmap }, maxFrames)) {
+		for ((decoded, delay) in stride(trimWindowFrames(all, { it.delayMs }, { it.bitmap }, trimStartMs, trimEndMs), { it.delayMs }, { it.bitmap }, maxFrames)) {
 			if (keyOut && !keySeeded) {
 				keySeed = sampleKeyOutColor(decoded.bitmap)
-				if (keyOutAi && aiMask == null && AiMattor.isReady()) {
-					aiMask = AiMattor.mask(decoded.bitmap)
-				}
+				aiSeedOf(decoded.bitmap)?.let { keySeed = it.first; keyTol = it.second }
 				keySeeded = true
 			}
-			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, animSize, keySeed, autoCenter = autoCenter, aiMask = aiMask, fixedShift = fixedShift)
+			val normalized = normalize(decoded.bitmap, fitMode, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift)
 			val durationMs = maxOf(MIN_FRAME_MS, delay)
 			if (totalMs + durationMs > maxDurationMs && enc.pendingSize > 0) {
 				normalized.recycle()
@@ -614,8 +692,8 @@ object AnimatedStickerEncoder {
 			// Fixed keyOut seed (sampled once, background never moves).
 			var keySeed: Int? = null
 			var keySeeded = false
+			var keyTol = KEY_TOLERANCE
 			val fixedShift = if (autoCenter >= 3) floatArrayOf(Float.NaN, Float.NaN) else null
-			var aiMask: FloatArray? = null
 			// Consecutive chunks (bounded memory: one chunk of full-res
 			// Bitmaps alive at a time), striding to `count` frames.
 			val chunk = 16
@@ -643,12 +721,10 @@ object AnimatedStickerEncoder {
 						try {
 							if (keyOut && !keySeeded) {
 								keySeed = sampleKeyOutColor(bmp)
-								if (keyOutAi && aiMask == null && AiMattor.isReady()) {
-									aiMask = AiMattor.mask(bmp)
-								}
+								aiSeedOf(bmp)?.let { keySeed = it.first; keyTol = it.second }
 								keySeeded = true
 							}
-							enc.add(normalize(bmp, fitMode, keyOut, keepAlpha, animSize, keySeed, autoCenter = autoCenter, aiMask = aiMask, fixedShift = fixedShift), dur)
+							enc.add(normalize(bmp, fitMode, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift), dur)
 							taken++
 						} catch (_: Exception) {
 							try {
@@ -762,8 +838,8 @@ object AnimatedStickerEncoder {
 			// Fixed keyOut seed (sampled once, background never moves).
 			var keySeed: Int? = null
 			var keySeeded = false
+			var keyTol = KEY_TOLERANCE
 			val fixedShift = if (autoCenter >= 3) floatArrayOf(Float.NaN, Float.NaN) else null
-			var aiMask: FloatArray? = null
 			for ((_, raw) in raws.sortedBy { it.first }) {
 				if (raw == null) {
 					skipped++
@@ -775,7 +851,7 @@ object AnimatedStickerEncoder {
 				}
 				val tC = SystemClock.elapsedRealtime()
 				val dur = maxOf(MIN_FRAME_MS, (durationMs / count).toInt())
-				enc.add(normalize(raw, fitMode, keyOut, keepAlpha, animSize, keySeed, autoCenter = autoCenter, fixedShift = fixedShift), dur)
+				enc.add(normalize(raw, fitMode, keyOut, keepAlpha, animSize, keySeed, keyOutTol = keyTol, autoCenter = autoCenter, fixedShift = fixedShift), dur)
 				convertMs += SystemClock.elapsedRealtime() - tC
 			}
 			XLog.i("Sampled ${source.name}: meta=${metaMs}ms fps=$fps retrieve=${retrieveMs}ms frames=$count kept=${enc.frames.size} skipped=$skipped retrieve=${retrieveMs}ms convert=${convertMs}ms total=${SystemClock.elapsedRealtime() - t0}ms")
@@ -827,13 +903,13 @@ object AnimatedStickerEncoder {
 	/**
 	 * Turn a uniform background transparent by flood-filling from the four
 	 * corners with a FIXED seed color (see [sampleKeyOutColor]). Pixels
-	 * within [KEY_TOLERANCE] of it that connect to a corner become
+	 * within [tol] of it that connect to a corner become
 	 * transparent, plus interior holes: near-bg pixels NOT reached by the
 	 * exterior flood are enclosed background showing through the subject
 	 * (letter counters, gaps between limbs) and are cleared too.
 	 * Runs in place on the (mutable) frame.
 	 */
-	internal fun keyOutUniformBackground(bitmap: Bitmap, bg: Int): Bitmap {
+	internal fun keyOutUniformBackground(bitmap: Bitmap, bg: Int, tol: Int = KEY_TOLERANCE): Bitmap {
 		val w = bitmap.width
 		val h = bitmap.height
 		val pixels = IntArray(w * h)
@@ -843,7 +919,7 @@ object AnimatedStickerEncoder {
 		val stack = ArrayList<Int>()
 		for (cx in intArrayOf(0, w - 1)) {
 			for (cy in intArrayOf(0, h - 1)) {
-				if (colorNear(pixels[cy * w + cx], bg, KEY_TOLERANCE)) {
+				if (colorNear(pixels[cy * w + cx], bg, tol)) {
 					stack.add(cy * w + cx)
 				}
 			}
@@ -854,7 +930,7 @@ object AnimatedStickerEncoder {
 				continue
 			}
 			visited[i] = true
-			if (!colorNear(pixels[i], bg, KEY_TOLERANCE)) {
+			if (!colorNear(pixels[i], bg, tol)) {
 				continue
 			}
 			clear[i] = true
@@ -876,7 +952,7 @@ object AnimatedStickerEncoder {
 		// Interior holes: near-bg pixels the exterior flood never reached
 		// are enclosed background (see KDoc); clear them as well.
 		for (i in pixels.indices) {
-			if (!visited[i] && colorNear(pixels[i], bg, KEY_TOLERANCE)) {
+			if (!visited[i] && colorNear(pixels[i], bg, tol)) {
 				clear[i] = true
 			}
 		}
@@ -921,6 +997,23 @@ object AnimatedStickerEncoder {
 		if (frac < 0.01f || (frac > 0.85f && dist < 120)) {
 			return bitmap
 		}
+		// Defringe choke: kept pixels hugging the seed color that touch
+		// a cleared pixel are anti-aliased fringe. On a light chat
+		// background they read as a dirty halo, so clear them too. The
+		// 1.5x band only bites true fringe: a real subject tone (gray
+		// Sonic vs black seed) sits far outside it and survives.
+		val chokeTol = tol * 3 / 2
+		for (i in pixels.indices) {
+			if (!clear[i] && colorNear(pixels[i], bg, chokeTol)) {
+				val x = i % w
+				val y = i / w
+				if ((x > 0 && clear[i - 1]) || (x < w - 1 && clear[i + 1]) ||
+					(y > 0 && clear[i - w]) || (y < h - 1 && clear[i + w])
+				) {
+					clear[i] = true
+				}
+			}
+		}
 		for (i in pixels.indices) {
 			if (clear[i]) {
 				pixels[i] = 0
@@ -934,6 +1027,52 @@ object AnimatedStickerEncoder {
 	internal fun keyOutUniformBackground(bitmap: Bitmap): Bitmap {
 		val bg = sampleKeyOutColor(bitmap) ?: return bitmap
 		return keyOutUniformBackground(bitmap, bg)
+	}
+
+	/**
+	 * Pick the flood tolerance for this sticker: run the flood at each
+	 * candidate on a mask-sized copy of the first frame and keep the one
+	 * whose removed set best overlaps the AI mask background (IoU). A
+	 * dark-on-dark sticker (gray Sonic on black) scores best at a tight
+	 * tolerance that leaves the subject alone; a clean flat background
+	 * scores best wide open. Deterministic per input, so no cache-key
+	 * change is needed.
+	 */
+	private fun calibrateTolerance(frame: Bitmap, mask: FloatArray, seed: Int): Int {
+		val s = AiMattor.MODEL_SIZE
+		if (mask.size != s * s) return KEY_TOLERANCE
+		var bgCount = 0
+		for (m in mask) if (m < 0.5f) bgCount++
+		if (bgCount == 0 || bgCount == mask.size) return KEY_TOLERANCE
+		val small = Bitmap.createScaledBitmap(frame, s, s, true)
+		try {
+			var best = KEY_TOLERANCE
+			var bestIou = -1f
+			for (tol in intArrayOf(20, 40, 60, 90)) {
+				val probe = small.copy(Bitmap.Config.ARGB_8888, true)
+				keyOutUniformBackground(probe, seed, tol)
+				val px = IntArray(s * s)
+				probe.getPixels(px, 0, s, 0, 0, s, s)
+				probe.recycle()
+				var inter = 0
+				var union = 0
+				for (i in px.indices) {
+					val cleared = px[i] ushr 24 < 128
+					val mBg = mask[i] < 0.5f
+					if (cleared && mBg) inter++
+					if (cleared || mBg) union++
+				}
+				val iou = if (union > 0) inter.toFloat() / union else 0f
+				if (iou > bestIou) {
+					bestIou = iou
+					best = tol
+				}
+			}
+			XLog.i("keyOut: autoTol=" + best + " iou=" + bestIou)
+			return best
+		} finally {
+			small.recycle()
+		}
 	}
 
 	private fun colorNear(a: Int, b: Int, tolerance: Int): Boolean {
@@ -1028,6 +1167,19 @@ object AnimatedStickerEncoder {
 		return out
 	}
 
+	/** AI-derived background seed for one conversion: BiRefNet masks the
+	 * first frame, the seed is the mean color of the masked background.
+	 * Null when the model is missing or the mask shows no background
+	 * (caller keeps its corner-sampled seed). */
+	private fun aiSeedOf(frame: Bitmap): Pair<Int, Int>? {
+		if (!AiMattor.isReady()) return null
+		val mask = AiMattor.mask(frame) ?: return null
+		val seed = AiMattor.seedFromMask(frame, mask) ?: return null
+		val tol = calibrateTolerance(frame, mask, seed)
+		XLog.i("keyOut AI seed=" + "%08x".format(seed) + " tol=" + tol)
+		return seed to tol
+	}
+
 	private fun normalize(
 		src: Bitmap,
 		fitMode: Int,
@@ -1035,10 +1187,10 @@ object AnimatedStickerEncoder {
 		keepAlpha: Boolean = false,
 		animSize: Int = 512,
 		keyOutBg: Int? = null,
+		keyOutTol: Int = KEY_TOLERANCE,
 		offX: Float = 0f,
 		offY: Float = 0f,
 		autoCenter: Int = 0,
-		aiMask: FloatArray? = null,
 		fixedShift: FloatArray? = null,
 	): Bitmap {
 		// Flatten ORIGINAL transparency first when keepAlpha is off, so
@@ -1078,11 +1230,8 @@ object AnimatedStickerEncoder {
 				// Fixed seed when the caller sampled one (animated path:
 				// same background for every frame, no blinking); otherwise
 				// detect per frame (static path).
-				val keyed = if (aiMask != null) {
-					AiMattor.applyMask(out, aiMask)
-					out
-				} else if (keyOutBg != null) {
-					keyOutUniformBackground(out, keyOutBg)
+				val keyed = if (keyOutBg != null) {
+					keyOutUniformBackground(out, keyOutBg, keyOutTol)
 				} else {
 					keyOutUniformBackground(out)
 				}

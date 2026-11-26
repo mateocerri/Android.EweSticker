@@ -1,5 +1,6 @@
 plugins {
 	id("com.android.application")
+	id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -7,6 +8,10 @@ android {
 		version = release(37)
 	}
 	namespace = "com.fredhappyface.ewesticker"
+
+	buildFeatures {
+		compose = true
+	}
 
 	androidResources {
 		generateLocaleConfig = true
@@ -57,6 +62,13 @@ dependencies {
 	implementation("io.coil-kt:coil-gif:2.7.0")
 	implementation("io.coil-kt:coil-video:2.7.0")
 	implementation("io.coil-kt:coil-svg:2.7.0")
+	implementation("io.coil-kt:coil-compose:2.7.0")
+	implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+	implementation("androidx.compose.ui:ui")
+	implementation("androidx.compose.material3:material3")
+	implementation("androidx.compose.runtime:runtime")
+	implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
+	implementation("androidx.savedstate:savedstate:1.5.0")
 	implementation("com.facebook.fresco:animated-webp:3.9.0")
 	implementation("com.facebook.fresco:animated-base:3.9.0")
 	implementation("com.facebook.soloader:soloader:0.10.5")

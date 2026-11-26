@@ -15,6 +15,8 @@ import android.widget.SeekBar.OnSeekBarChangeListener
 import android.widget.Spinner
 import android.widget.ArrayAdapter
 import android.widget.AdapterView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -98,13 +100,24 @@ class MainActivity : AppCompatActivity() {
 		toggle(findViewById(R.id.preferFps), "preferFps", true) {}
 		toggle(findViewById(R.id.keyOutBackground), "keyOutBackground", false) {}
 		toggle(findViewById(R.id.keyOutAi), "keyOutAi", false) { enabled ->
-			// Fetch the model lazily on first enable (see AiMattor).
+			// Fetch the model lazily on first enable (see AiMattor), with
+			// an inline progress row (179 MB download).
 			if (enabled && !com.fredhappyface.ewesticker.utilities.AiMattor.isReady()) {
+				val row = findViewById<LinearLayout>(R.id.aiDownloadRow)
+				val bar = findViewById<ProgressBar>(R.id.aiDownloadBar)
+				val txt = findViewById<TextView>(R.id.aiDownloadTxt)
+				row.visibility = View.VISIBLE
+				bar.progress = 0
+				txt.text = "0%"
 				lifecycleScope.launch(Dispatchers.IO) {
 					val ok = com.fredhappyface.ewesticker.utilities.AiMattor.ensureModel { pct: Int ->
-						XLog.i("AI model download: $pct%")
+						lifecycleScope.launch(Dispatchers.Main) {
+							bar.progress = pct
+							txt.text = "$pct%"
+						}
 					}
 					withContext(Dispatchers.Main) {
+						row.visibility = View.GONE
 						toaster.toast(if (ok) "AI model ready" else "AI model download failed")
 					}
 				}

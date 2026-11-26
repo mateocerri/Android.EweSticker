@@ -174,6 +174,38 @@ object AiMattor {
 	 * Multiply [frame] alpha by the bilinearly upsampled 384 mask.
 	 * Mutates and returns [frame].
 	 */
+	/** Background seed color from a frame-0 mask: mean RGB of the
+	 * pixels the model calls background (prob < 0.15). Null when the
+	 * mask shows almost no background (unreliable mask: caller falls
+	 * back to corner sampling). The seed feeds per-frame flood-fill,
+	 * which follows moving subjects; the mask itself is NEVER pasted
+	 * onto other frames (that froze the frame-0 cutout onto motion). */
+	fun seedFromMask(src: Bitmap, mask: FloatArray): Int? {
+		val w = src.width
+		val h = src.height
+		val px = IntArray(w * h)
+		src.getPixels(px, 0, w, 0, 0, w, h)
+		var r = 0L
+		var g = 0L
+		var b = 0L
+		var n = 0L
+		for (y in 0 until MODEL_SIZE) {
+			val by = (y * h / MODEL_SIZE).coerceIn(0, h - 1)
+			for (x in 0 until MODEL_SIZE) {
+				if (mask[y * MODEL_SIZE + x] < 0.15f) {
+					val bx = (x * w / MODEL_SIZE).coerceIn(0, w - 1)
+					val p = px[by * w + bx]
+					r += (p shr 16) and 0xFF
+					g += (p shr 8) and 0xFF
+					b += p and 0xFF
+					n++
+				}
+			}
+		}
+		if (n * 100 < MODEL_SIZE * MODEL_SIZE) return null
+		return -0x1000000 or ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (b / n).toInt()
+	}
+
 	fun applyMask(frame: Bitmap, mask: FloatArray): Bitmap {
 		val w = frame.width
 		val h = frame.height

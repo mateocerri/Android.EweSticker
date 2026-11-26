@@ -21,16 +21,18 @@ object GifEncoder {
 		internalDir: File,
 		fitMode: Int,
 		keyOut: Boolean,
+		trimStartMs: Long = 0,
+		trimEndMs: Long = 0,
 		keyOutAi: Boolean = false,
 		autoCenter: Int = 0,
 		speed: Float = 1f,
 		keepAlpha: Boolean = false,
 	): File? {
-		val frames = AnimatedStickerEncoder.webpSnapshotsForGif(source, fitMode, keyOut, autoCenter, keyOutAi, keepAlpha) ?: return null
+		val frames = AnimatedStickerEncoder.webpSnapshotsForGif(source, fitMode, keyOut, trimStartMs, trimEndMs, autoCenter, keyOutAi, keepAlpha) ?: return null
 		return encodeFrames(
 			frames,
 			internalDir,
-			"__converted__/g${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}v$VERSION.gif",
+			"__converted__/g${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}t${trimStartMs}-${trimEndMs}v$VERSION.gif",
 			source.name,
 			speed,
 		)
@@ -56,6 +58,33 @@ object GifEncoder {
 			frames,
 			internalDir,
 			"__converted__/v${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}t${trimStartMs}-${trimEndMs}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}v$VERSION.gif",
+			source.name,
+			speed,
+		)
+	}
+
+	/**
+	 * GIF source variant (dialog-mode GIFs from the sheet): decode, trim
+	 * to the inicio-fin window, normalize, encode. Same cache-key shape
+	 * as [encode] plus the trim segment.
+	 */
+	fun encodeGif(
+		source: File,
+		internalDir: File,
+		fitMode: Int,
+		keyOut: Boolean,
+		trimStartMs: Long = 0,
+		trimEndMs: Long = 0,
+		keyOutAi: Boolean = false,
+		autoCenter: Int = 0,
+		speed: Float = 1f,
+		keepAlpha: Boolean = false,
+	): File? {
+		val frames = AnimatedStickerEncoder.gifSnapshots(source, fitMode, keyOut, trimStartMs, trimEndMs, autoCenter, keyOutAi, keepAlpha) ?: return null
+		return encodeFrames(
+			frames,
+			internalDir,
+			"__converted__/g${source.hashCode()}_c${fitMode}k${if (keyOut) 1 else 0}t${trimStartMs}-${trimEndMs}a${autoCenter}x${speed}i${if (keyOutAi) 1 else 0}p${if (keepAlpha) 1 else 0}v$VERSION.gif",
 			source.name,
 			speed,
 		)

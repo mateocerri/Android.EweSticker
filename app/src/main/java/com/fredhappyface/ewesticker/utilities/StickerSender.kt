@@ -138,6 +138,7 @@ class StickerSender(
 		val preferFps: Boolean? = null,
 		val sizeCapBytes: Int? = null,
 		val animSize: Int? = null,
+		val fromSheet: Boolean = false,
 	)
 
 
@@ -160,6 +161,7 @@ class StickerSender(
 		val preset: Int,
 		val autoCenter: Int,
 		val speed: Float,
+		val fromSheet: Boolean,
 	)
 
 	private fun effective(opts: StickerOpts?): Eff {
@@ -184,6 +186,7 @@ class StickerSender(
 			preset = opts?.preset ?: prefs.getInt("preset", 0),
 			autoCenter = opts?.autoCenter ?: prefs.getInt("autoCenter", 0),
 			speed = opts?.speed ?: prefs.getFloat("playSpeed", 1f),
+			fromSheet = opts?.fromSheet ?: false,
 		)
 	}
 
@@ -230,7 +233,7 @@ class StickerSender(
 		val label = stickerLabel(eff.preset)
 		val forceConvert = eff.direct && label != null &&
 			(stickerType.startsWith("image/") || stickerType.startsWith("video/"))
-		if (!forceConvert && stickerType != "image/svg+xml" &&
+		if (!eff.fromSheet && !forceConvert && stickerType != "image/svg+xml" &&
 			(stickerType == "image/gif" || stickerType == "image/webp" ||
 				stickerType.startsWith("video/")) &&
 			(stickerType in supportedMimes ||
@@ -242,6 +245,14 @@ class StickerSender(
 		if (stickerType == "image/gif" && !eff.direct &&
 			(stickerType in supportedMimes || "image/*" in supportedMimes)
 		) {
+			// Sheet flow: honor trim/speed/fit/keyOut by re-encoding to GIF
+			// (WhatsApp dialog converts it) instead of passing through.
+			if (eff.fromSheet) {
+				val gif = GifEncoder.encodeGif(file, internalDir, eff.fitMode, eff.keyOut, eff.trimStartMs, eff.trimEndMs, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha)
+				if (gif != null) {
+					return Preview(gif, "image/gif", gif.length(), -1, -1)
+				}
+			}
 			return Preview(file, stickerType, file.length(), -1, -1)
 		}
 		if (!forceConvert && stickerType.startsWith("video/") &&
@@ -258,7 +269,7 @@ class StickerSender(
 		}
 		if (animatedWebp && !eff.direct) {
 			val gif = GifEncoder.encode(
-				file, internalDir, eff.fitMode, eff.keyOut, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha,
+				file, internalDir, eff.fitMode, eff.keyOut, eff.trimStartMs, eff.trimEndMs, eff.keyOutAi, eff.autoCenter, eff.speed, eff.keepAlpha,
 			)
 			if (gif != null) {
 				return Preview(gif, "image/gif", gif.length(), -1, -1)
@@ -321,6 +332,17 @@ class StickerSender(
 			}
 			return Preview(file, stickerType, file.length(), -1, -1)
 		}
+		if (stickerType.startsWith("image/")) {
+			// Static images: same call as the send path below, so the
+			// sheet previews exactly what a quick tap would send.
+			val static = StickerConverter.toStaticSticker(
+				context, imageLoader, internalDir, file, eff.keyOut,
+			)
+			if (static != null && label != null) {
+				return Preview(static, label, static.length(), 1, 0)
+			}
+			return Preview(file, stickerType, file.length(), -1, -1)
+		}
 		return null
 	}
 
@@ -350,7 +372,7 @@ val eff = effective(opts)
 		val speed = eff.speed
 		val forceConvert = direct && stickerLabel(preset) != null &&
 			(stickerType.startsWith("image/") || stickerType.startsWith("video/"))
-		if (!forceConvert && stickerType != "image/svg+xml" &&
+		if (!eff.fromSheet && !forceConvert && stickerType != "image/svg+xml" &&
 			(stickerType == "image/gif" || stickerType == "image/webp" ||
 				stickerType.startsWith("video/")) &&
 			(stickerType in supportedMimes ||
@@ -368,6 +390,13 @@ val eff = effective(opts)
 		if (stickerType == "image/gif" && !direct &&
 			(stickerType in supportedMimes || "image/*" in supportedMimes)
 		) {
+			if (eff.fromSheet) {
+				val gif = GifEncoder.encodeGif(file, internalDir, fitMode, keyOut, trimStartMs, trimEndMs, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
+				if (gif != null) {
+					sendOriginal("image/gif", gif)
+					return
+				}
+			}
 			sendOriginal(stickerType, file)
 			return
 		}
@@ -393,7 +422,7 @@ val eff = effective(opts)
 			// Dialog mode: animated WebP -> GIF so WhatsApp shows its own
 			// sticker dialog (the proven animated path) instead of a direct
 			// send. Falls through to the converter below on failure.
-			val gif = GifEncoder.encode(file, internalDir, fitMode, keyOut, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
+			val gif = GifEncoder.encode(file, internalDir, fitMode, keyOut, trimStartMs, trimEndMs, eff.keyOutAi, autoCenter, speed, eff.keepAlpha)
 			if (gif != null) {
 				sendOriginal("image/gif", gif)
 				return
